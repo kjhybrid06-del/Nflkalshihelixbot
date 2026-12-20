@@ -1,5 +1,5 @@
 import operations619 as ops
-from diagnostics619 import Rejection
+from diagnostics619 import Rejection, classify
 import refresh
 import universe619
 import autonomous
@@ -527,7 +527,14 @@ class Helix:
                     f'Net finalized account transfers since baseline {dollars(abs(a["net_transfers"]))} '
                     f'({"in" if a["net_transfers"]>=0 else "out"}).')
         if cmd=='/risk':
-            a=self.account();return f'Risk=25%; daily equity loss {dollars(a["daily_loss"])}; daily cutoff $5; remaining entry budget {dollars(a["daily_room"])}.'
+            try:
+                a=self.account()
+            except Exception as exc:
+                return f'Risk data unavailable: {classify(exc)}. HTTP status: {getattr(exc,"facts",{}).get("http","unknown")}. Existing protections unchanged.'
+            halted=self.store.get('halt_day')==today()
+            return (f'Account-wide risk=25%; daily equity loss {dollars(a["daily_loss"])}; daily cutoff $5; '
+                    f'remaining daily budget {dollars(a["daily_room"])}; exposure room {dollars(a["room"])}. '
+                    f'Cutoff latched: {halted}. Manual and HELIX activity both affect account equity.')
         if cmd=='/reconcile':
             unknown=self.store.unknown_ids()
             if not unknown:return 'No unresolved submissions.'
@@ -543,8 +550,9 @@ class Helix:
             data=[x for x in self.api.positions() if autonomous.position(x)!=0]
             return '\n'.join(f'{x.get("ticker")} position={autonomous.position(x)}' for x in data[:25]) or 'No positions.'
         if cmd=='/orders':
-            return '\n'.join(f'{x.get("ticker")} {x.get("status")} {x.get("order_id")}'
-                             for x in self.api.orders()[:15]) or 'No orders.'
+            ids={r[0] for r in self.store.con.execute('SELECT client_id FROM submissions')}
+            rows=self.api.orders()
+            return '\n'.join(f'{x.get("ticker")} {x.get("status")} [{"HELIX" if x.get("client_order_id") in ids else "unattributed"}] {x.get("order_id")}' for x in rows[:15]) or 'No orders.'
         if cmd=='/markets':
             if len(p)<2:return 'Use /markets raiders'
             return '\n'.join(f'{x.get("ticker")} {str(x.get("title",""))[:65]}'
@@ -666,7 +674,7 @@ def main():
                         try:
                             enqueue(h.command(cmd))
                             if cmd.lower().split('@')[0] in ('resume','/resume','/arm','/auto on') and h.store.get('armed'):h.stop_requested.clear()
-                        except Exception as exc:enqueue('Command failed '+type(exc).__name__)
+                        except Exception as exc:enqueue('Command failed '+classify(exc))
                     h.store.put('offset',uid+1)
                 if batch:ack.set()
                 if len(batch)>=100:h.contact=0
