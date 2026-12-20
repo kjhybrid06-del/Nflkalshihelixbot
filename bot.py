@@ -1,3 +1,4 @@
+import decision
 import intelligence
 """HELIX: real-money Kalshi event-contract Telegram operator (V2 orders).
 
@@ -287,6 +288,7 @@ class Helix:
         if p['action']=='buy':
             if acct['daily_loss']>=500: raise RuntimeError('Daily equity loss cutoff reached ($5); new buys blocked')
             cost=p['qty']*(p['price']+FEE_RESERVE_CENTS)
+            if cost>max(0,500-acct['daily_loss']):raise RuntimeError('Order exceeds remaining daily loss budget')
             if cost>p['max_cents'] or cost>acct['cash'] or cost>acct['room']:
                 raise RuntimeError(f'Insufficient cash or 25% risk room ({dollars(acct["room"])})')
         else:
@@ -347,13 +349,14 @@ class Helix:
 
     def command(self,text):
         if text.strip().lower()=="/research": return intelligence.summary()
+        if text.strip().lower() in ("/auto", "/collectors"): return decision.status()
         p=text.strip().split()
         if not p:return 'Send /help'
         cmd=p[0].lower().split('@')[0]
         if cmd=='/ngsstatus':return nextgen.status()
         if cmd=='/ngs':return nextgen.player(' '.join(p[1:])) if len(p)>1 else 'Use /ngs FULL PLAYER NAME'
         if cmd=='/help':
-            return ('HELIX LIVE /ngsstatus /ngs FULL PLAYER NAME /status /balance /positions /orders /markets TEAM\n'
+            return ('HELIX LIVE /auto /collectors /research /ngsstatus /ngs FULL PLAYER NAME /status /balance /positions /orders /markets TEAM\n'
                     '/arm /stop /stake 2 /risk /buy TICKER yes|no [AMOUNT]\n'
                     '/sell TICKER yes|no COUNT /approve ID /reject ID /reconcile\n'
                     '/watch TICKER yes|no MAX_PRICE_CENTS [BUDGET] /watches')
@@ -375,7 +378,8 @@ class Helix:
                     f'25% risk budget {dollars(a["risk"])} | New trade risk room {dollars(a["room"])}\n'
                     f'Net finalized account transfers since baseline {dollars(abs(a["net_transfers"]))} '
                     f'({"in" if a["net_transfers"]>=0 else "out"}).')
-        if cmd=='/risk':return 'Risk=25% of current bankroll; worst-case open positions count.'
+        if cmd=='/risk':
+            a=self.account();return f'Risk=25%; daily equity loss {dollars(a["daily_loss"])}; daily cutoff $5; remaining loss budget {dollars(max(0,500-a["daily_loss"]))}.'
         if cmd=='/reconcile':
             unknown=self.store.unknown_ids()
             if not unknown:return 'No unresolved submissions.'
