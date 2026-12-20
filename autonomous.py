@@ -40,6 +40,7 @@ def fees_supported(api, series):
 
 class Scanner:
     def __init__(self, helix, quote, reserve):
+        self.universe = None
         self.h = helix
         self.api = helix.api
         self.db = helix.store.con
@@ -61,7 +62,7 @@ class Scanner:
 
     def status(self):
         from prediction import lower
-        lines = [f'Auto {self.mode} | 85% Wilson minimum | 100 settlements/group | $2 cap',
+        lines = [f'Auto {self.mode} | 85% Wilson default, 75% only after a passing 14-day review | 100 settlements/group | $2 cap',
                  self.progress, self.summary, self.monitor, *self.latest.values()]
         for series in SERIES:
             rows = self.db.execute("""SELECT side,bucket,count(win),coalesce(sum(win),0),
@@ -76,6 +77,8 @@ class Scanner:
                 counts = {b:n for s,b,n,_,_ in rows if s==side}
                 lines.append(f'{side} 5¢ buckets from 0 to 95¢: '+
                              ' '.join(str(counts.get(i,0)) for i in range(20)))
+        if self.universe is not None:
+            lines.append(self.universe.report)
         return '\n'.join(lines)
 
     def settle(self):
@@ -162,6 +165,27 @@ class Scanner:
                               fee_c=signal['fees'],slip_c=signal['slippage'],spread_c=signal['depth']['spread'])
                     if signal['allowed']:
                         yield (signal['conservative'],ticker,side,price,series,signal,n,wins)
+
+    def validate_entry(self,p,m):
+        if self.universe is None:
+            raise Rejection('validation_service_unavailable')
+        self.universe.check(self.api,p,m)
+
+    def opportunities(self):
+        if self.universe is None:
+            # Standalone diagnostics can score but have no automatic order authority.
+            list(self.candidates())
+            return []
+        rows,_,cutoff,expiry=self.universe.current
+        self.attempts=self.scored=len(rows)
+        if not 0<=time.time()-cutoff<60:
+            self.summary='Waiting for current public data'
+            return []
+        self.settle()
+        for r in rows:
+            if r['series'] in signals.SYMBOLS and r['learn']:
+                self.remember_first_quote(r['event'],r['side'],r['ticker'],r['series'],int(r['price']//5))
+        return list(self.universe.candidates())
 
     def recheck(self,p,m):
         if p.get('target')!=float(m['floor_strike']):
@@ -259,7 +283,7 @@ class Scanner:
             if result:
                 self.summary='Exit processed'
                 return result
-        ranked = sorted(self.candidates(), reverse=True)
+        ranked = sorted(self.opportunities(),key=lambda item:item[0],reverse=True)
         self.summary = f'{len(ranked)} qualifying quotes'
         if self.mode != 'on' or not ranked:
             return []

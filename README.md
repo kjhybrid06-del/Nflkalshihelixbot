@@ -1,216 +1,172 @@
-# HELIX 619
+# HELIX 619 | Multi-market worker
 
-Based on kjhybrid06-del/Nflkalshihelixbot main 563c5a4f1ad4a03da6628dce8b9dfd36b12cbfdd.
-**Live auto-start is enabled when LIVE_TRADING_ENABLED=true. Deployment can place real orders without a Telegram activation command.**
-No deployment, authenticated Kalshi requests, real orders or Telegram messages were performed during verification.
+Built from GitHub main b220fcc780b7adf377586e8a6ceba3f36940d270.
+No live order was placed in testing. **No group ships approved for autonomous orders.**
+Public-data simulation runs without trading. A live-enabled deployment can submit real
+orders later, automatically, when a specific group passes its validation checks.
+A qualifying group is evidence from that group only. There is no guaranteed trading cadence.
 
-## Running the worker
+## Railway deployment
 
-Keep the existing Railway service, GitHub branch linkage, Procfile, railway.json,
-requirements.txt and environment secrets. Apply the source tree at repository root.
-Use one worker with its persistent volume mounted at /data. Preserve the existing
-SQLite file and back it up before upgrading. The existing samples table and event/side key are reused.
-The start command remains `python bot.py`. No new secrets are needed.
-Keep KALSHI_BASE_URL, KALSHI_API_KEY_ID, KALSHI_PRIVATE_KEY, TELEGRAM_BOT_TOKEN,
-TELEGRAM_CHAT_ID, HELIX_DB_PATH, POLL_SECONDS and FEE_RESERVE_CENTS_PER_CONTRACT
-as configured. Use a private Telegram chat since the bot trusts the configured chat ID.
+1. Back up the existing persistent volume. Keep one worker, one account and the existing
+   GitHub repository and Railway connection. Avoid overlapping deployments. Keep the
+   existing SQLite database and secrets on Railway. Never upload them to GitHub.
+2. Extract the outer ZIP once and place the files in the repository root. Keep both
+   .gz files compressed and include online-seed.json. Commit to the connected branch.
+   The Procfile, railway.json, requirements.txt and start command `python bot.py` are unchanged.
+3. Preserve the existing KALSHI_BASE_URL, KALSHI_API_KEY_ID, KALSHI_PRIVATE_KEY,
+   TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID, HELIX_DB_PATH, POLL_SECONDS,
+   FEE_RESERVE_CENTS_PER_CONTRACT and LIVE_TRADING_ENABLED settings. Use a private chat.
+   The default database needs the existing /data mount. New model records go to
+   helix-models.sqlite3 alongside the existing database. Preserve that file and its WAL
+   on upgrades. Loss of model state discards validation and restarts the review clock.
+4. Check Railway for HELIX discovery logs and Telegram for startup and /status.
+   With live disabled or absent the worker learns only. With live enabled, no
+   startup command is required unless a persistent stop, mode preference or unresolved
+   submission is present. Authenticated requests, Railway persistence, Telegram delivery,
+   live fills and real fees were not verified in this build.
 
-## Deploy and operate
+The commands below are optional for normal collection.
 
-1. Extract this ZIP once. Keep both .gz data files compressed. Commit the extracted
-   files at the root of the existing GitHub main branch. Keep secrets and the
-   existing SQLite volume out of Git. Verify the linked Railway service deploys that
-   commit with `python bot.py`. Avoid overlapping workers using the same account.
-2. Keep the existing variables. A missing or false `LIVE_TRADING_ENABLED` selects
-   learning only. With `true`, the first deployment of this version automatically
-   arms the autonomous worker unless blocked by an unresolved submission or a stored
-   stop or mode preference. Older releases did not persist explicit stops separately
-   from ordinary restart pauses. Check the live flag before upgrading.
-3. Check the startup message and send the following commands individually.
+| Command | Use |
+|---|---|
+| /universe | Last scan by category, review time, rejection counts and top research estimates |
+| /paper | Warm observations, current simulation outcomes, Brier score and hypothetical net |
+| /review | Forward validation totals and last completed 14-day assessment |
+| /status and /auto | Trading mode, risk and scanner status |
+| /intel BTC and /intel ETH | Spot and contract comparison |
+| /risk, /balance, /orders, /positions | Authenticated account checks |
+| /research, /collectors, /ngsstatus, /ngs FULL NAME | Existing research and NFL cache |
+| /diagnostics | Recent sanitized execution and legacy scanner diagnostics |
+| /stop | Persistently stop bot orders including exits. Existing positions remain open. |
+| /auto learn or /auto off | Suspend autonomous orders. Manual permissions are separate. |
 
-```
-/status
-/auto
-/risk
-/balance
-/intel BTC
-/intel ETH
-/positions
-/orders
-```
+Public observation and simulation continue during a stop. Telegram polling outages
+suspend order scans. Monitor existing positions directly during an outage. After
+an explicit stop, review /orders and /watches, then send /arm followed by /auto on
+and /status to resume. Explicit /arm also activates legacy standing watches. Resolve
+ambiguous submissions against Kalshi and /reconcile before resuming. Legacy manual
+approvals and user-defined watches are distinct from model selection.
 
-An active worker reports ARMED and auto=on. This indicates mode only. Verify
-authenticated reads and scan status separately. No routine activation is required.
-Send `/stop` to halt orders, including exits. It persists through restarts and leaves
-open holdings in place. `/auto off` stops autonomous entries and exits only.
-`/auto learn` selects read-only scanning while leaving separate manual permissions
-unchanged. The background history refresh continues. Telegram outages delay commands
-and suspend scans. Monitor holdings directly with Kalshi during interruptions.
+## Discovery and current coverage
 
-To resume after an explicit stop, confirm live is enabled. First review `/watches`
-because explicit arming enables existing standing instructions. Then send separately
+The worker refreshes the public series catalog every six hours. Six background
+workers rotate through category priorities, the catalog and paginated open events.
+One page of up to 100 open markets per selected series is fetched per turn, with
+cursors retained in memory. The target interval is 30 seconds plus delays for
+requests, retries and settlement backlog. BTC and ETH 15-minute series are
+prioritized, not exclusive. HELIX_AUTO_SERIES remains a legacy crypto status setting.
+This is sampled coverage. It cannot guarantee detection of every short-lived market.
+Only the main worker can place orders. It ranks by estimated net cents and
+attempts at most one autonomous order per scan, with exits first.
 
-```
-/arm
-/auto on
-/status
-```
+| Area | Research and validation scope | Current live entry status |
+|---|---|---|
+| BTC and ETH 15-minute | 90-day history, Coinbase proxy, technical indicators and CF Benchmarks contract checks | No positive qualified historical entry |
+| Additional crypto | Catalog and book estimates, SOL 15-minute rule mapping and optional financial proxy | Awaiting evidence or unsupported terms |
+| NFL props | Passing, rushing, receiving, receptions and passing touchdowns. Exact-name Next Gen weekly data when available | Awaiting verified schedules and evidence |
+| NBA props | Points, assists and rebounds. ESPN pregame leaders when matched | Awaiting evidence, partial player coverage |
+| College and other sports | Selected college football and basketball, NFL, NBA, WNBA, MLB and NHL game winners. ESPN event matching | Awaiting evidence. Unmatched game starts blocked |
+| Stock prices | Search financial, business and company series for share-price terms. Existing stock indicators remain active | No matching series identified. No order adapter |
+| Indexes | Selected S&P 500 and Nasdaq 100 thresholds. Cached indicators and series-specific calibration | Awaiting evidence |
+| Commodities | Selected gold and WTI thresholds, daily financial proxies | Awaiting evidence |
+| Weather | Selected city highs with Open-Meteo as a proxy. NYC high has a settlement rule mapping | Awaiting evidence or unsupported terms |
+| Politics, elections and remaining catalog | Two-sided quote estimates and independent paper observations where supported | Research only. No audited order adapter |
 
-Automatic startup leaves standing watches disabled until an explicit /arm.
-If a submission is uncertain, inspect Kalshi and use /reconcile. Unknown orders
-block trading. Never resubmit blindly. Check partial fills and outside account activity.
+Missing features can produce a separate book-based research estimate. A midpoint
+estimate by itself confers no trading authorization. Sports times use one unique
+pregame ESPN match within eight hours of the Kalshi occurrence time. The generic
+schedule uses 15–120 minutes before game start for NFL/college/other sports and
+15–90 for NBA props. Close-relative ranges are 2–5 minutes for crypto, 10–60 for
+indexes, 15–90 for commodities, 1–6 hours for weather and 15–60 minutes for stock
+research. Politics and elections use a 6–24 hour research band. The latter categories
+remain blocked regardless of forecast accuracy. Nonbinary settlements, uncertain
+schedules, unrecognized terms, missing prices, insufficient depth, fractional-cent
+entries and unsupported fees cannot authorize autonomous buys.
 
-## Market analysis
+## What learns continuously
 
-Use /intel BTC and /intel ETH for polling-based Coinbase USD spot, completed-minute
-momentum, volume, standard deviation of 30 one-minute log returns, Wilder RSI14,
-MACD 12/26 with 9-period signal, SMA5/20, Kalshi contract volume, strike, close time,
-expected expiry and visible order book. Settlement timing can differ from expiry.
-Kalshi uses a CF Benchmarks 60-second average. Coinbase is an imperfect proxy.
-No exchange price feed replaces the official Kalshi settlement label.
+The paper simulator starts with 25,049 prequential side forecasts from 17,072
+historical BTC/ETH contracts. Its initial state is loaded once. It compares a
+series-specific base estimate, the market midpoint and a recent-frequency expert.
+The base uses the existing technical crypto model or calibrated group history with
+market and optional research features. After 20 labels, 35% of the estimate comes
+from the error-weighted expert mixture. Squared error and recent frequency update
+after each confirmed binary settlement. This can improve or worsen forecasts.
+In-window and general research states are separate. Live evaluations can repeat
+on fresh quotes. The first observation per group and event stays fixed.
 
-The forecast combines 85% smoothed empirical frequency with 15% directional probability
-from a normal log-return model. The latter uses distance to target, time, volatility
-and bounded drift from momentum, moving averages, RSI, MACD and relative volume.
-These fixed weights are heuristic. Historical group counts continue to update.
-The original 95% Wilson lower bound must be at least 85% on 100+ settlements and
-exceed price plus two cents. The blended estimate must also reach 85%. Ranking uses
-the lesser probability after scheduled taker fees and estimated slippage of at least
-one cent per contract or half the spread, whichever is larger. Expected net profit
-assumes settlement. It cannot predict the actual exit. Both quotes and signals are
-checked again before entry. Missing spot history, stale ticks, changed quotes,
-unsupported contracts and insufficient displayed size block new autonomous buys.
+The /paper net is a sum of independent positive-estimate what-if scenarios, including
+blocked research quotes. It assumes fills at observed asks through settlement, charges
+estimated taker fees and slippage, and does not simulate a single funded portfolio.
+It is not cash, a trade count or a substitute for the eligibility tests. The worker
+stores labels only after public settlement time. Late results do not retroactively
+change an assessment. Only original forward observations count toward live approval.
 
-The /auto report includes recent estimates and available risk room. Each scan
-checks existing bot positions for profit-taking before buying. Reinvestment uses
-updated available account cash after proceeds clear, with the same fixed $2 cap.
-There is no automatic increase in stake or transfer of funds.
+## Live qualification and the fortnightly review
 
-## Historical learning
+Each group separates series, strike type, model input variant, side, five-cent
+price band, settlement sources, fee schedule, terms URL, window and reserve.
+Recognized rules and exact contract terms are checked again before submission.
+The default minimum is 85% for both forecast and 95% Wilson lower bound, with
+100 or more prior settled observations in the group. An additional prospective
+test needs at least 100 settled qualifying events, Wilson at least 85%, positive
+net results after costs and a lower Brier score than the midpoint.
 
-Keep `kalshi90.jsonl.gz` intact at the repository root alongside bot.py. On startup
-HELIX reads the bundled file or a newer valid cache beside HELIX_DB_PATH. No database
-replacement or migration command is needed. A background task refreshes the rolling
-90-day snapshot every six hours and retries failed updates after 30 minutes. It uses
-public GET requests only. This catch-up continues while orders are paused, including
-after /stop. Live quote polling resumes with /auto learn. Older observations already
-in SQLite are retained. The 90-day window applies to imports.
+Every 14 days from the first model database initialization, each group is assessed
+separately on its preceding non-overlapping 14 days. In the additional 75% to
+below-85% confidence band, at least 100 distinct settled events must clear the
+remaining checks. Each week must have at least 25 confirmed events and positive net
+results. The full window must have a 95% Wilson lower bound of at least 75% and
+beat the midpoint on Brier score. Missing and void outcomes at cutoff are charged
+as losses for this assessment. Only the passing group's additional band is enabled
+for the next period. Failure or missing evidence restores 85%. Forecasts at or
+above 85% retain their own forward validation requirement. Changing thresholds
+does not change stakes. The startup seed and historical replay cannot activate 75%.
 
-The /auto response shows refresh progress or snapshot time, contracts in the current
-window, eligible sides and newly inserted rows. For each asset it shows pending and
-settled side counts and groups passing each threshold. Each YES or NO line contains
-20 counts, left to right from 0–4¢ through 95–99¢. The two outcomes are correlated.
-Each group receives at most one observation per event. A group crossing 100 still
-needs the Wilson and price checks before any order.
+The conservative price gate requires the Wilson lower bound to exceed ask plus
+two cents. The lower of probability and Wilson must also imply a positive net after
+fees and estimated slippage. For supported standard quadratic taker orders, fee
+cents are ceil(7 × multiplier × quantity × price_cents × (100 − price_cents) / 10000).
+Live execution additionally requires the existing multiplier-one fee check. The
+20-cent minimum reserve per contract is for sizing and risk. Slippage is estimated
+at half the spread or one cent per contract, whichever is larger. Fees and depth are
+rechecked against live metadata and order books. Neither fills nor costs are certain.
 
-The read-only importer queries Kalshi /markets with settled status and /historical/markets
-with pagination, deduplicates tickers and uses /markets/candlesticks plus the historical
-single-market endpoint. It verifies the series schedule and checks /series/fee_changes.
-Unrecognized fee changes stop refresh for review. The snapshot header gives the UTC
-cutoff as Unix seconds. Each following line stores event, ticker, close timestamp,
-settlement timestamp, final outcome and a list of minute-end timestamps with YES ask
-and bid in ten-thousandths of a dollar. NO ask is one dollar minus YES bid.
-Original live price buckets take precedence over historical replacements.
+The $2 stake includes the reserve. All categories use the same account-wide 25%
+exposure limit, current cash, existing holdings, resting-order block and $5 UTC daily
+loss entry cutoff. Daily equity is anchored on first observation, adjusted for applied
+transfers. This does not guarantee a maximum realized loss. No stake escalation.
+Reinvestment draws on the next available account balance. Existing journal,
+ticker deduplication, fill-or-kill buys and reduce-only profit exits remain in use.
+An exit requires an estimated cent of net gain after basis, reported fees and the
+exit allowance. Account changes outside the bot, delays and partial fills require supervision.
 
-## Reproducing the backtests
+## Reproduce and interpret the results
 
-Run `python backtest.py` offline to reproduce `backtest-results.json`. To obtain a new
-window, run `python refresh.py` followed by `python download_inputs.py`. That command replaces the bundled snapshot only
-after validation. No Kalshi credentials are needed. Live worker cache refreshes are
-separate from the bundled reproducibility file.
+Install with `python -m pip install -r requirements.txt` and run
+`python -m unittest discover`. The integration tests use isolated SQLite files,
+synthetic settlements and simulated order transports. Run these offline checks
+from the project root with the shipped files.
 
-All replays start empty with a hypothetical $100 bankroll. They process completed
-one-minute quotes in chronological order and release labels only after the recorded
-settlement timestamp. Delayed settlements cannot enter earlier forecasts. The first
-whole-cent ask 2–5 minutes before close is used per side. Sub-cent and unavailable
-quotes are skipped. The gate uses the same two-cent per-contract fee allowance as
-the worker. Simulated costs use the standard quadratic taker fee rounded upward per
-order, in cents equal to ceil(7 × quantity × price_cents × (100 − price_cents) / 10000).
-These are calculated costs. Actual private fees or fill receipts are unavailable.
+- `python backtest.py` reproduces backtest-results.json for the prior crypto strategy.
+- `python review_replay.py` reproduces review-results.json for six historical windows.
+- `python sensitivity619.py` reproduces sensitivity-results.json. It changes no policies.
+- `python online619.py` regenerates online-seed.json. It cannot reset an existing live ledger.
 
-One baseline holds to settlement. Both profit-taking variants check later completed minute bids for the
-existing profit target. All assume a full fill at the displayed price and serialize
-positions to avoid using uncertain concurrent marks. They cannot reconstruct order
-depth, latency, queue position, slippage or partial fills. The Brier scores compare
-the prior empirical group win rate with the quoted ask as a probability on groups
-with at least 100 earlier results. Lower is better. One-contract quote and fee sums
-describe Wilson-qualified observations before the price check. They are excluded from
-trade P&L. A run with no trades gives no evidence of execution quality or profitability.
+The crypto replay uses recorded whole-cent minute quotes and settlement timestamps,
+plus Coinbase minute closes as a proxy. It does not contain the full historical book.
+The original and advanced replays each had zero trades, undefined win rate, $0
+trading fees, $0 net and $0 realized drawdown. Of 2,908 additional 75–85% side
+observations, zero cleared costs and price. The threshold sensitivity analysis
+varies the confidence screen only and counts pre-validation candidates. It does not
+represent real fills. The adaptive replay scored 17,052 eligible forecasts and
+produced no entry at 85%. Brier scores were 0.16345 prior, 0.16325 adaptive and
+0.16261 midpoint. Lower is better. No profitable edge is established.
 
-## Strategy and limits
-
-The configurable HELIX_AUTO_SERIES default is KXBTC15M,KXETH15M.
-These are crypto contracts. NFL Next Gen, sports scoreboards and /forecast remain
-research tools. There is no validated sports model. Autonomous analysis supports only the two default series.
-The worker samples up to 100 open markets per series per scan, roughly every 30 seconds
-plus polling and network time. It records the first eligible whole-cent ask per event
-and side 2–5 minutes before close. It later fetches finalized YES/NO results.
-Each series, side and five-cent ask bucket needs 100 settled observations. The seed
-can satisfy that minimum. Only new live observations compete for entry.
-The 95% Wilson lower bound remains an independent entry requirement.
-The bound must reach 85% and expected net value must be positive. This empirical
-estimate has no independent performance validation. Correlated outcomes, selection
-effects, stale quotes and regime changes can invalidate it. No return is guaranteed.
-
-One autonomous submission per ticker, at most one per scan. The $2 buy budget includes
-the existing reserve of at least 20 cents per contract. Whole contracts may spend less.
-Manual /stake, approvals and watches retain separate sizing and do not use the model.
-New buys share a 25% current equity limit accounting for marked holdings and cost
-basis, plus the original daily headroom check. A $5 observed equity loss locks buys
-for the UTC day. The baseline is the first account reading of that day, adjusted
-for applied transfers. Open marked value reduces available daily budget. This cannot
-guarantee a maximum realized loss, especially with outages or outside activity.
-
-Automatic exits target at least one cent estimated net gain for the full remaining
-bot position after reported basis, fees paid and two cents per contract for sale.
-Only standard quadratic series with multiplier one qualify. Entries are
-fill-or-kill. Exits are reduce-only immediate-or-cancel and can partially fill.
-Fees, liquidity and changing prices can prevent profits. Avoid concurrent trading
-in the same account. The bot cannot identify individual lots after outside trades.
-
-## Verification
-
-Install with `python -m pip install -r requirements.txt`. Run `python -m unittest discover -v`.
-Tests use fixtures, temporary SQLite storage and a simulated signed HTTP exchange.
-Public read-only Kalshi market and fee lookups succeeded for both default series.
-Live settlement collection through a complete cycle, credentials, fills, real fees,
-Railway persistence, Telegram delivery and strategy profitability remain unverified.
-See REQUIREMENTS_SCOPE.md for the original research backlog.
-
-## Bundled 90-day run
-
-The window ended 2026-12-20 02:33:10 UTC. Kalshi returned 8,536 BTC and 8,536 ETH
-settlements. All 17,072 contracts have five pre-close minute rows. Of those contracts,
-13,761 offered at least one eligible entry quote. The other 3,311 remain in the file
-for audit. There were 25,049 eligible side observations. Of these, 17,052 had 100
-prior settlements in their group and 1,034 also cleared the 85% Wilson requirement.
-Zero passed the final price and fee check. Both runs had zero simulated trades.
-The empirical probability estimates had slightly higher (worse) Brier scores than
-the ask-price baseline on both assets. Faster startup does not establish an edge.
-
-
-## Advanced walk-forward comparison
-
-The additional spot90.json.gz file contains 129,705 one-minute close and volume
-pairs per asset and 17,072 Kalshi floor strikes. Each spot key is the minute end.
-The replay uses 90 contiguous bars ending at or before the quote. It uses the
-last completed close instead of the live ticker. Strike metadata is assumed fixed at
-open. Original publication delays and historical order book sizes are unavailable.
-The advanced run uses recorded spreads and assumes adequate depth. Because the
-original gate excluded every entry, additional depth checks could only exclude
-more. The replay cannot verify realized fees, live slippage or exit performance.
-
-| Measure | Original profit-taking | Advanced |
-|---|---:|---:|
-| Observations with sufficient prior results | 17,052 | 17,052 |
-| Qualifying trades | 0 | 0 |
-| Win rate | Undefined | Undefined |
-| Net profit | $0 | $0 |
-| Trading fees | $0 | $0 |
-| Maximum realized drawdown | $0 | $0 |
-| BTC Brier, lower is better | 0.166857 | 0.166777 |
-| ETH Brier, lower is better | 0.159926 | 0.159961 |
-
-The BTC score improved slightly and the ETH score worsened slightly. Neither beat
-the raw ask baseline. These are chronological out-of-sample observations within
-an already studied dataset. No profitable edge has been demonstrated.
+Public scan summaries in public-scan-results.json come from isolated, read-only
+checks with ESPN scoreboard fixtures retrieved for the current schedule. They are
+snapshots, not exhaustive validation. The source contexts use Kalshi public APIs,
+Coinbase Exchange, ESPN, nflverse Next Gen Stats, Yahoo Finance and
+[Open-Meteo](https://open-meteo.com/) weather data. Check data-provider use
+terms for your deployment. Contracts always settle according to Kalshi rules.

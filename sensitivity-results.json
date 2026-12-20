@@ -1,0 +1,72 @@
+{
+  "as_of": 1797733990,
+  "contracts": 17072,
+  "best_eligible_confidence_percent": 40.60343903442582,
+  "counts": {
+    "85": {
+      "confidence": 1031,
+      "after_price": 0,
+      "after_cost": 0
+    },
+    "80": {
+      "confidence": 2910,
+      "after_price": 0,
+      "after_cost": 0
+    },
+    "75": {
+      "confidence": 3939,
+      "after_price": 0,
+      "after_cost": 0
+    },
+    "70": {
+      "confidence": 4950,
+      "after_price": 0,
+      "after_cost": 0
+    },
+    "65": {
+      "confidence": 5765,
+      "after_price": 0,
+      "after_cost": 0
+    },
+    "60": {
+      "confidence": 6432,
+      "after_price": 0,
+      "after_cost": 0
+    },
+    "55": {
+      "confidence": 6994,
+      "after_price": 1,
+      "after_cost": 0
+    },
+    "50": {
+      "confidence": 7424,
+      "after_price": 1,
+      "after_cost": 0
+    },
+    "40": {
+      "confidence": 8750,
+      "after_price": 5,
+      "after_cost": 3
+    },
+    "30": {
+      "confidence": 10410,
+      "after_price": 62,
+      "after_cost": 44
+    },
+    "20": {
+      "confidence": 11810,
+      "after_price": 62,
+      "after_cost": 44
+    },
+    "10": {
+      "confidence": 15072,
+      "after_price": 64,
+      "after_cost": 46
+    },
+    "0": {
+      "confidence": 17052,
+      "after_price": 64,
+      "after_cost": 46
+    }
+  }
+}

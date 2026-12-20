@@ -76,7 +76,12 @@ class AutoTests(unittest.TestCase):
         self.h = bot.Helix(api,bot.Store(':memory:'))
         self.db = self.h.store.con
         self.addCleanup(self.db.close)
-        self.scan = self.h.scanner.scan
+        # Isolated legacy crypto fixture. Exercise its old signal and account path.
+        # Production validation is exercised separately in test_universe619.
+        scanner=self.h.scanner
+        scanner.opportunities=scanner.candidates
+        scanner.validate_entry=scanner.recheck
+        self.scan = scanner.scan
 
     def enable(self, wins=99):
         self.db.executemany('INSERT INTO samples VALUES(?,?,?,?,?,?,?)',

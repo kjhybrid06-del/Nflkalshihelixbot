@@ -119,6 +119,7 @@ def estimate(values,target,seconds,side,wins,n,price,spread,qty):
     conditional = spot_yes if side=='yes' else 1-spot_yes
     prob = .85*((wins+1)/(n+2))+.15*conditional
     bound = lower(wins,n)
+    if -1e-12 < bound < 0:bound=0.0  # Wilson roundoff for a zero-win cold start
     charges = fee(qty,price)
     slip = qty*max(1,spread/2)
     net = qty*(prob*100-price)-charges-slip

@@ -1,0 +1,39 @@
+{
+  "as_of": 1797733990,
+  "contracts": 17072,
+  "unchanged_85_eligible": 0,
+  "incremental_band": 2908,
+  "incremental_after_costs": 0,
+  "windows": [
+    {
+      "end": 1791685990,
+      "eligible": 0,
+      "passed": 0
+    },
+    {
+      "end": 1792895590,
+      "eligible": 0,
+      "passed": 0
+    },
+    {
+      "end": 1794105190,
+      "eligible": 0,
+      "passed": 0
+    },
+    {
+      "end": 1795314790,
+      "eligible": 0,
+      "passed": 0
+    },
+    {
+      "end": 1796524390,
+      "eligible": 0,
+      "passed": 0
+    },
+    {
+      "end": 1797733990,
+      "eligible": 0,
+      "passed": 0
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+[
+  {
+    "status": "UTC 12-20 03:56 | catalog 18226 | failures 0\nEach lane shows series queried / open contracts / sides scored / qualified\ncrypto 3/7/12/0\nNFL props 2/200/392/0\nNBA props 2/100/200/0\ncollege 2/72/144/0\nsports 4/104/196/0\nstock prices 0/0/0/0\nindexes 2/100/0/0\ncommodities 2/47/64/0\nweather 4/14/2/0\npolitics 3/53/102/0\nelections 5/43/34/0\nother 6/107/0/0\n14-day review 2027-01-03 03:56 UTC | 75% groups 0\nForward ledger 0 binary settlements, 2 pending. Last complete 14 days: 0 groups, 0 shadow outcomes incl. unresolved, 0 passed for 75%. Default 85%.\nReasons {'fractional_quote': 2, 'rules_unverified': 220, 'price_gate': 2, 'outside_window': 324, 'schedule_unknown': 598}\n",
+    "inputs": {
+      "crypto": {
+        "spot": 4,
+        "book": 8
+      },
+      "NFL props": {
+        "book": 392
+      },
+      "NBA props": {
+        "archive": 32,
+        "book": 168
+      },
+      "college": {
+        "book": 144
+      },
+      "sports": {
+        "book": 196
+      },
+      "stock prices": {},
+      "indexes": {},
+      "commodities": {
+        "book": 64
+      },
+      "weather": {
+        "book": 2
+      },
+      "politics": {
+        "book": 102
+      },
+      "elections": {
+        "book": 34
+      },
+      "other": {}
+    }
+  },
+  {
+    "status": "UTC 12-20 03:56 | catalog 18226 | failures 0\nEach lane shows series queried / open contracts / sides scored / qualified\ncrypto 3/2/4/0\nNFL props 3/213/406/0\nNBA props 2/100/200/0\ncollege 2/100/176/0\nsports 7/39/58/0\nstock prices 0/0/0/0\nindexes 2/100/0/0\ncommodities 2/60/0/0\nweather 2/12/2/0\npolitics 2/17/32/0\nelections 4/8/14/0\nother 5/123/40/0\n14-day review 2027-01-03 03:56 UTC | 75% groups 0\nForward ledger 0 binary settlements, 3 pending. Last complete 14 days: 0 groups, 0 shadow outcomes incl. unresolved, 0 passed for 75%. Default 85%.\nReasons {'fractional_quote': 2, 'rules_unverified': 158, 'price_gate': 2, 'schedule_unknown': 318, 'outside_window': 452}\n",
+    "inputs": {
+      "crypto": {
+        "spot": 4
+      },
+      "NFL props": {
+        "book": 406
+      },
+      "NBA props": {
+        "book": 156,
+        "archive": 44
+      },
+      "college": {
+        "book": 176
+      },
+      "sports": {
+        "book": 58
+      },
+      "stock prices": {},
+      "indexes": {},
+      "commodities": {},
+      "weather": {
+        "archive": 2
+      },
+      "politics": {
+        "book": 32
+      },
+      "elections": {
+        "book": 14
+      },
+      "other": {
+        "book": 40
+      }
+    }
+  }
+]

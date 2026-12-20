@@ -1,5 +1,6 @@
 from diagnostics619 import Rejection
 import refresh
+import universe619
 import autonomous
 import contracts
 import prediction
@@ -328,11 +329,9 @@ class Helix:
             if p['action']=='buy':
                 if fresh!=p['price']:
                     raise Rejection('quote_changed_before_submit',initial_c=p['price'],fresh_c=fresh)
-                if not autonomous.eligible(m,p['auto_series']):
-                    raise Rejection('no_longer_eligible')
                 if any(r['ticker']==p['ticker'] and autonomous.position(r) for r in self.api.positions()):
                     raise Rejection('position_changed_before_submit')
-                self.scanner.recheck(p,m)
+                self.scanner.validate_entry(p,m)
         if p['action']=='buy' and fresh>p['price']:raise RuntimeError('Buy price increased; request new proposal')
         if p['action']=='sell' and fresh<p['price']:raise RuntimeError('Sell price decreased; request new proposal')
         if p['action']=='buy':
@@ -415,6 +414,12 @@ class Helix:
         p=text.strip().split()
         if not p:return 'Send /help'
         cmd=p[0].lower().split('@')[0]
+        if cmd=='/paper':
+            return self.scanner.universe.paper_report if self.scanner.universe else 'Scanner starting'
+        if cmd=='/review':
+            return self.scanner.universe.review_report if self.scanner.universe else 'Scanner starting'
+        if cmd=='/universe':
+            return self.scanner.universe.report if self.scanner.universe else 'Scanner starting'
         if cmd=='/diagnostics':return self.scanner.diag.report()
         if cmd=='/intel':
             if len(p)!=2 or p[1].upper() not in ('BTC','ETH'):
@@ -436,7 +441,7 @@ class Helix:
         if cmd=='/ngsstatus':return nextgen.status()
         if cmd=='/ngs':return nextgen.player(' '.join(p[1:])) if len(p)>1 else 'Use /ngs FULL PLAYER NAME'
         if cmd=='/help':
-            return ('HELIX LIVE /diagnostics /intel BTC|ETH /series SERIES /contract TICKER /audit TICKER /forecast SYMBOL THRESHOLD /auto [learn|on|off] /collectors /research /ngsstatus /ngs FULL PLAYER NAME /status /balance /positions /orders /markets TEAM\n'
+            return ('HELIX LIVE /paper /review /universe /diagnostics /intel BTC|ETH /series SERIES /contract TICKER /audit TICKER /forecast SYMBOL THRESHOLD /auto [learn|on|off] /collectors /research /ngsstatus /ngs FULL PLAYER NAME /status /balance /positions /orders /markets TEAM\n'
                     '/arm /stop /stake 2 /risk /buy TICKER yes|no [AMOUNT]\n'
                     '/sell TICKER yes|no COUNT /approve ID /reject ID /reconcile\n'
                     '/watch TICKER yes|no MAX_PRICE_CENTS [BUDGET] /watches')
@@ -563,6 +568,8 @@ def main():
         raise RuntimeError('Live bot requires a Railway persistent volume mounted at /data')
     h=Helix();offset=h.store.get('offset',0);next_watch=time.time()+30
     refresh.start(h.scanner,DB_PATH)
+    h.scanner.universe=universe619.Universe(DB_PATH,BASE,FEE_RESERVE_CENTS)
+    h.scanner.universe.start()
     nextgen.start()
     intelligence.start(Kalshi)
     telegram('HELIX 619 '+h.startup())

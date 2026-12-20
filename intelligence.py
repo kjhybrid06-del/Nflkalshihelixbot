@@ -5,7 +5,7 @@ import requests
 from research import Research,brier
 ROOT=Path(os.getenv('HELIX_DB_PATH','/data/helix.sqlite3')).parent
 SPORTS={'nfl':'football/nfl','ncaaf':'football/college-football','nba':'basketball/nba','wnba':'basketball/wnba','ncaab':'basketball/mens-college-basketball','ncaaw':'basketball/womens-college-basketball','mlb':'baseball/mlb','nhl':'hockey/nhl','soccer':'soccer/eng.1','mls':'soccer/usa.1','nascar':'racing/nascar-premier','f1':'racing/f1','ufc':'mma/ufc','boxing':'boxing/boxing','golf':'golf/pga','tennis':'tennis/atp','wta':'tennis/wta'}
-SYMBOLS='SPY QQQ DIA IWM AAPL MSFT NVDA AMZN GOOGL META TSLA BTC-USD ETH-USD SOL-USD GC=F SI=F CL=F ^GSPC ^IXIC ^DJI'.split()
+SYMBOLS='SPY QQQ DIA IWM AAPL MSFT NVDA AMZN GOOGL META TSLA BTC-USD ETH-USD SOL-USD GC=F SI=F CL=F ^GSPC ^NDX ^IXIC ^DJI'.split()
 def archive():
  ROOT.mkdir(parents=True,exist_ok=True)
  return Research(str(ROOT/'intelligence.sqlite3'))

@@ -1,0 +1,238 @@
+"""Continuous public discovery and scoring. Only the main worker can place orders."""
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import datetime as dt
+import json
+import math
+from pathlib import Path
+import sqlite3
+import threading
+import time
+
+import requests
+
+import evidence619 as ev
+import online619
+import market_models as models
+import signals619 as signals
+
+
+class Reader:
+    def __init__(self,base):
+        self.base=base
+        self.lock=threading.Lock()
+        self.local=threading.local()
+        self.next_read=0
+
+    def get(self,path,**params):
+        with self.lock:
+            time.sleep(max(0,self.next_read-time.monotonic()))
+            self.next_read=time.monotonic()+.16
+        if not hasattr(self.local,'http'):
+            self.local.http=requests.Session()
+        r=self.local.http.get(self.base+'/'+path,params=params,timeout=(4,8))
+        if r.status_code==429:
+            with self.lock:self.next_read=time.monotonic()+5
+        r.raise_for_status()
+        return r.json()
+
+
+def ranked(rows):
+    return sorted((r for r in rows if r['net'] is not None),
+                  key=lambda r:(r['net'],r['conservative'],r['ticker'],r['side']),reverse=True)
+
+
+class Universe:
+    def __init__(self,path,base,reserve,reader=None):
+        self.path=Path(path).resolve()
+        self.root=self.path.parent
+        self.reader=reader or Reader(base)
+        self.reserve=reserve
+        self.catalog={}
+        self.updated=0
+        self.turn=0
+        self.cursors={}
+        self.current=((),{},0,0)
+        self.report='Discovery starting'
+        self.errors=Counter()
+        self.pools=defaultdict(list)
+        self.events=[]
+        self.review_report='No completed review'
+        self.paper_report='Paper learner starting'
+
+    def fail(self,source,exc):
+        self.errors[source]+=1
+        print('HELIX public read',source,type(exc).__name__,flush=True)
+
+    def discover(self,now):
+        if not self.catalog or now-self.updated>=21600:
+            raw=self.reader.get('series')['series']
+            self.catalog={r['ticker']:r for r in raw if models.TICKER.fullmatch(r.get('ticker',''))}
+            self.pools=defaultdict(list)
+            for r in self.catalog.values():
+                self.pools[models.lane(r)].append(r['ticker'])
+            self.updated=now
+        try:
+            if not self.events:
+                page=self.page('events','events',dict(status='open',limit=200))
+                self.events=list(dict.fromkeys(e['series_ticker'] for e in page if e.get('series_ticker') in self.catalog))
+        except Exception as exc:self.fail('events',exc)
+        selected=['KXBTC15M','KXETH15M']
+        for cat,core in models.LANES.items():
+            if core:selected.append(core[self.turn%len(core)])
+            pool=self.pools[cat]
+            if pool:selected.append(pool[self.turn%len(pool)])
+        selected.extend(self.events[:12])
+        self.events=self.events[12:]
+        self.turn+=1
+        return [self.catalog[s] for s in dict.fromkeys(selected) if s in self.catalog]
+
+    def page(self,key,path,params):
+        if self.cursors.get(key):params['cursor']=self.cursors[key]
+        try:data=self.reader.get(path,**params)
+        except Exception:
+            self.cursors.pop(key,None)
+            raise
+        self.cursors[key]=data.get('cursor')
+        return data[path]
+
+    def scan_series(self,meta,stats):
+        series=meta['ticker']
+        markets=self.page(series,'markets',dict(series_ticker=series,status='open',limit=100))
+        if not markets:return [],0,0
+        try:ctx=models.context(meta,self.root,time.time())
+        except Exception as exc:
+            self.fail(series+'-research',exc)
+            ctx={}
+        if series in signals.SYMBOLS:
+            try:ctx['spot']=signals.spot(series)
+            except Exception as exc:self.fail(series+'-spot',exc)
+        rows=[]
+        failures=0
+        for m in markets:
+            for side in ('yes','no'):
+                try:
+                    r=models.score(meta,m,ctx,side,time.time(),self.reserve,stats)
+                    if r:rows.append(r)
+                except (TypeError,ValueError,KeyError,AttributeError,ArithmeticError):
+                    failures+=1
+        return rows,len(markets),failures
+
+    def calibration(self):
+        result={}
+        if not self.path.exists():return result
+        db=sqlite3.connect(self.path.as_uri()+'?mode=ro',uri=True,timeout=2)
+        try:
+            for s,side,bucket,n,w in db.execute("""SELECT series,side,bucket,count(win),sum(win)
+                FROM samples WHERE win IS NOT NULL GROUP BY series,side,bucket"""):
+                result[s,side,bucket]=n,w
+        finally:db.close()
+        return result
+
+    def cycle(self,db):
+        self.errors=Counter()
+        now=time.time()
+        selected=self.discover(now)
+        rows=[]
+        counts=defaultdict(Counter)
+        with ThreadPoolExecutor(max_workers=6,thread_name_prefix='market') as pool:
+            jobs={pool.submit(self.reader.get,'markets/'+t):t for t in db.due(now)}
+            for job in as_completed(jobs):
+                ticker=jobs[job]
+                try:db.settle(ticker,job.result()['market'],time.time())
+                except Exception as exc:
+                    self.fail('settlement',exc)
+                    db.settle(ticker,{},time.time())
+            cutoff=time.time()
+            evidence=db.stats(cutoff)
+            prior=self.calibration()
+            def stats(group):
+                record=evidence.get(group,ev.EMPTY)
+                _,s,_,variant,side,bucket,*_=json.loads(group)
+                # Crypto samples already include recent outcomes. Never add them twice.
+                if variant=='spot':
+                    return (*prior.get((s,side,bucket),(0,0)),*record[2:])
+                return record
+            stats.experts={k:json.loads(v) for k,v in db.db.execute('SELECT k,data FROM expert_states')}
+            jobs={pool.submit(self.scan_series,m,stats):m for m in selected}
+            for job in as_completed(jobs):
+                meta=jobs[job]
+                category=models.lane(meta)
+                counts[category]['queried']+=1
+                try:
+                    scores,total,failures=job.result()
+                    counts[category].update(markets=total,scored=len(scores),invalid=failures)
+                    rows.extend(scores)
+                except Exception as exc:self.fail(meta['ticker'],exc)
+        rows.sort(key=lambda r:(r['ticker'],r['side']))
+        db.record(rows,time.time())
+        # Each evidence event gets one representative within each cohort.
+        next_review=db.start+((int(cutoff-db.start)//ev.PERIOD)+1)*ev.PERIOD
+        review=db.db.execute('SELECT count(*),coalesce(sum(n),0),coalesce(sum(enabled),0) FROM reviews WHERE end=? AND cohort!=?',(next_review-ev.PERIOD,'__done__')).fetchone()
+        pending,settled=db.db.execute('SELECT count(*)-count(resolved),count(win) FROM observations').fetchone()
+        self.review_report=(f'Forward ledger {settled} binary settlements, {pending} pending. '
+                            f'Last complete 14 days: {review[0]} groups, {review[1]} shadow outcomes incl. unresolved, '
+                            f'{review[2]} passed for 75%. Default 85%.')
+        self.paper_report=online619.report(db.db)
+        ranked_rows=ranked(rows)
+        self.current=(tuple(ranked_rows),stats,cutoff,next_review)
+        lines=[f"UTC {dt.datetime.fromtimestamp(cutoff,dt.timezone.utc):%m-%d %H:%M} | catalog {len(self.catalog)} | failures {sum(self.errors.values())}",
+               'Each lane shows series queried / open contracts / sides scored / qualified']
+        for name in models.LANES:
+            c=counts[name]
+            eligible=sum(r['eligible'] for r in rows if r['category']==name)
+            lines.append(f"{name} {c['queried']}/{c['markets']}/{c['scored']}/{eligible}")
+        lines.append(f"14-day review {dt.datetime.fromtimestamp(next_review,dt.timezone.utc):%Y-%m-%d %H:%M UTC} | 75% groups {sum(v[-1] for v in evidence.values())}")
+        lines.append(self.review_report)
+        lines.append('Reasons '+str(dict(Counter(r['reason'] for r in rows))))
+        lines.append('Top estimates including blocked research')
+        for r in ranked_rows[:5]:
+            lines.append(f"{r['ticker']} {r['side']} p={r['probability']:.1%} net={r['net']:+.2f}¢ {r['reason']}")
+        self.report='\n'.join(lines)[:3700]
+        print('HELIX discovery',len(selected),'series',len(rows),'scores',sum(r['eligible'] for r in rows),'eligible',flush=True)
+        return rows
+
+    def candidates(self):
+        rows,stats,cutoff,expiry=self.current
+        now=time.time()
+        if now>=expiry or not 0<=now-cutoff<60:return
+        for r in rows:
+            if not r['eligible'] or not 0<=now-r['observed']<60:continue
+            yield (r['net'],r['ticker'],r['side'],int(r['price']),r['series'],r,r['n'],r['wins'])
+
+    def check(self,api,p,m):
+        """Reconfirm a currently qualified snapshot against live terms, book and evidence."""
+        r=p['signal']
+        rows,stats,cutoff,expiry=self.current
+        now=time.time()
+        if (now>=expiry or not 0<=now-cutoff<60 or not 0<=now-r['observed']<60 or
+                not r['eligible'] or r not in rows or r['ticker']!=p['ticker'] or
+                r['side']!=p['outcome'] or r['qty']!=p['qty'] or r['series']!=p['auto_series']):
+            raise ValueError('No current model approval')
+        meta=api.call('GET','series/'+r['series'])['series']
+        ctx=models.context(meta,self.root,now)
+        if r['series'] in signals.SYMBOLS:ctx['spot']=signals.spot(r['series'])
+        book=signals.book(api,p['ticker'],p['outcome'])
+        if book['ask']!=p['price'] or book['depth']<p['qty']:
+            raise ValueError('Book no longer executable')
+        live=dict(m)
+        live[p['outcome']+'_bid_dollars']=book['bid']/100
+        live[p['outcome']+'_ask_size_fp']=book['depth']
+        check=models.score(meta,live,ctx,p['outcome'],time.time(),self.reserve,stats)
+        if (not check or not check['eligible'] or self.current[2]!=cutoff or check['digest']!=r['digest']
+                or check['group']!=r['group'] or check['price']!=p['price']
+                or time.time()-p['created']>30 or time.time()>=expiry):
+            raise ValueError('Revalidation failed')
+
+    def start(self):
+        def run():
+            db=ev.Ledger(self.root/'helix-models.sqlite3',time.time())
+            while True:
+                started=time.monotonic()
+                try:self.cycle(db)
+                except Exception as exc:
+                    self.current=((),{},0,0)
+                    self.report='Discovery failed: '+type(exc).__name__
+                    self.fail('cycle',exc)
+                time.sleep(max(5,30-(time.monotonic()-started)))
+        threading.Thread(target=run,name='public-discovery',daemon=True).start()
