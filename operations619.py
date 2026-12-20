@@ -93,14 +93,26 @@ def morning(h,now):
     wins,losses=h.store.get('outcomes',[0,0])
     return (f"HELIX • {now.date()} Central • starting cash {start or 'unknown'}\n{account}\n"
       f"Journal filled orders {count}, observed winning/losing binary settlements {wins}/{losses}\n"
-      +sunday(now)+'\n'+h.scanner.universe.paper_report+'\n'+h.scanner.universe.report)
+      +h.store.get('fill_accuracy','Filled forecasts pending')+'\n'+sunday(now)+'\n'+h.scanner.universe.paper_report+'\n'+h.scanner.universe.report)
 
 def settlements(h):
     known=h.store.get('settled_ids',[])
     wins,losses=h.store.get('outcomes',[0,0])
     notes=[]
+    db=h.store.con
+    db.execute("""CREATE TABLE IF NOT EXISTS live_forecast_results(
+        ticker TEXT PRIMARY KEY, side TEXT, probability REAL, outcome INTEGER, settled TEXT)""")
     for x in h.api.page('portfolio/settlements','settlements'):
         t=x['ticker']
+        if x.get('market_result') in ('yes','no'):
+            db.execute('''INSERT OR IGNORE INTO live_forecast_results
+              SELECT ?, json_extract(p.v,'$.outcome'), json_extract(p.v,'$.signal.probability'),
+              json_extract(p.v,'$.outcome')=?, ? FROM proposals p JOIN submissions s ON p.id=s.proposal_id
+              WHERE s.status='accepted' AND CAST(json_extract(s.reply,'$.fill_count') AS REAL)>0
+              AND json_extract(p.v,'$.ticker')=? AND json_extract(p.v,'$.action')='buy'
+              AND json_extract(p.v,'$.signal.probability') IS NOT NULL
+              AND json_extract(p.v,'$.created') < strftime('%s',?) + 0''',
+              (t,x['market_result'],x.get('settled_time'),t,x.get('settled_time')))
         if t in known:continue
         known.append(t)
         side=x['market_result']
@@ -110,6 +122,8 @@ def settlements(h):
                 hit=(yes>no)==(side=='yes')
                 wins+=int(hit);losses+=int(not hit)
         notes.append(f"Settled {t} • {side} • gross revenue {x['revenue']}¢")
+    n,hits,err=db.execute('SELECT count(*),sum(outcome),avg((probability-outcome)*(probability-outcome)) FROM live_forecast_results').fetchone()
+    h.store.put('fill_accuracy',f'Filled entry forecasts {hits}/{n} correct, Brier {err:.4f}' if n else 'Filled entry forecasts awaiting settlements')
     if h.store.get('settled_ids') is None:notes=[]
     h.store.put('settled_ids',known);h.store.put('outcomes',[wins,losses])
     return notes

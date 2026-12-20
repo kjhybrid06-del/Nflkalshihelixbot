@@ -114,7 +114,8 @@ def remember(db,r):
 
 
 def resolve(db,ticker,result,t,now):
-    db.execute('BEGIN IMMEDIATE')
+    owns=not db.in_transaction
+    if owns:db.execute('BEGIN IMMEDIATE')
     try:
         rows=db.execute('SELECT k,event,side,probs,cost,qty FROM paper WHERE ticker=? AND seen<? AND resolved IS NULL',
                         (ticker,t)).fetchall()
@@ -128,9 +129,9 @@ def resolve(db,ticker,result,t,now):
             db.execute('INSERT OR REPLACE INTO expert_states VALUES(?,?)',(k,json.dumps(new)))
             db.execute('UPDATE paper SET resolved=?,y=?,net=? WHERE k=? AND event=?',
                        (now,y,qty*100*y-cost,k,event))
-        db.execute('COMMIT')
+        if owns:db.execute('COMMIT')
     except Exception:
-        db.execute('ROLLBACK')
+        if owns and db.in_transaction:db.rollback()
         raise
 
 

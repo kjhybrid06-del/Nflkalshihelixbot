@@ -1,3 +1,4 @@
+import game619
 """Continuous public discovery and scoring. Only the main worker can place orders."""
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -105,6 +106,15 @@ class Universe:
         with self.error_lock:
             self.errors[source]+=1
             self.causes[kind]+=1
+        if isinstance(exc,sqlite3.Error):
+            import traceback
+            frame=traceback.extract_tb(exc.__traceback__)[-1]
+            import shutil
+            try:free=shutil.disk_usage(self.root).free//1048576
+            except OSError:free='unknown'
+            code=getattr(exc,'sqlite_errorname','unknown')
+            self.report=f'HELIX database {code} {Path(frame.filename).name}:{frame.lineno} free_MiB={free}'
+            print(self.report,flush=True)
         print('HELIX public read',source,type(exc).__name__,flush=True)
 
     def discover(self,now):
@@ -118,6 +128,11 @@ class Universe:
         try:
             if not self.events:
                 page=self.page('events','events',dict(status='open',limit=200))
+                for e in page:
+                    sym=e.get('series_ticker')
+                    if sym in self.catalog and models.stock(e):
+                        self.catalog[sym]=dict(self.catalog[sym],title=e.get('title',''),category='Financials')
+                        if sym not in self.pools['stock prices']:self.pools['stock prices'].append(sym)
                 self.events=list(dict.fromkeys(e['series_ticker'] for e in page if e.get('series_ticker') in self.catalog))
         except Exception as exc:self.fail('events',exc)
         selected=['KXBTC15M','KXETH15M']
@@ -152,12 +167,15 @@ class Universe:
         if series in signals.SYMBOLS:
             try:ctx['spot']=signals.spot(series)
             except Exception as exc:self.fail(series+'-spot',exc)
+        if series in game619.FIELDS:
+            markets.sort(key=lambda m:float(m.get('floor_strike') or 0))
         rows=[]
         failures=0
         for m in markets:
             for side in ('yes','no'):
                 try:
-                    r=models.score(meta,m,ctx,side,time.time(),self.reserve,stats)
+                    if series in game619.FIELDS and m.get('floor_strike') is None:continue
+                    r=models.score(models.event_fee(meta,m),m,ctx,side,time.time(),self.reserve,stats)
                     if r:rows.append(r)
                 except (TypeError,ValueError,KeyError,AttributeError,ArithmeticError):
                     failures+=1
@@ -168,6 +186,7 @@ class Universe:
         if not self.path.exists():return result
         db=sqlite3.connect(self.path.as_uri()+'?mode=ro',uri=True,timeout=2)
         try:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='samples'").fetchone():return result
             for s,side,bucket,n,w in db.execute("""SELECT series,side,bucket,count(win),sum(win)
                 FROM samples WHERE win IS NOT NULL GROUP BY series,side,bucket"""):
                 result[s,side,bucket]=n,w
@@ -185,10 +204,18 @@ class Universe:
             jobs={pool.submit(self.reader.get,'markets/'+t):t for t in db.due(now)}
             for job in as_completed(jobs):
                 ticker=jobs[job]
-                try:db.settle(ticker,job.result()['market'],time.time())
+                try:
+                    market=job.result()['market']
                 except Exception as exc:
-                    self.fail('settlement',exc)
-                    db.settle(ticker,{},time.time())
+                    self.fail('settlement_fetch',exc)
+                    market={}
+                try:
+                    db.settle(ticker,market,time.time())
+                except sqlite3.Error:
+                    self.current=((),{},0,0)
+                    raise
+                except (ValueError,TypeError,KeyError,AttributeError) as exc:
+                    self.fail('settlement_payload',exc)
             cutoff=time.time()
             evidence=db.stats(cutoff)
             prior=self.calibration()
@@ -215,7 +242,7 @@ class Universe:
             for r in rows:
                 if r["eligible"] and not operations619.certified(r,self.reader.base,"buy",time.time()):
                     r.update(eligible=False,reason="forward_review_or_model_missing")
-        rows.sort(key=lambda r:(r['ticker'],r['side']))
+        rows.sort(key=lambda r:(r['series'], r['target'] if r.get('player_stats') else 0,r['ticker'],r['side']))
         nearest={}
         for r in rows:
             if r['learn'] or r['reason']=='outside_window':
@@ -248,8 +275,12 @@ class Universe:
         lines.append('Top estimates including blocked research')
         for r in ranked_rows[:5]:
             lines.append(f"{r['ticker']} {r['side']} p={r['probability']:.1%} net={r['net']:+.2f}¢ {r['reason']}")
-        windows={r['series']:int(r['ref']-models.WINDOW[r['category']][1]-time.time()) for r in rows if r['ref'] and r['series'] in signals.SYMBOLS}
-        lines.insert(1,'Seconds to window (negative means started) '+str(windows))
+        lines.insert(1,'Entry windows '+game619.countdown(rows,models.WINDOW,time.time()))
+        players=sorted((r for r in rows if r.get('player_stats') and r['side']=='yes'),
+            key=lambda r:(r['series']=='KXNFLRECYDS',r['target'], -r['probability']))
+        for r in reversed(players[:4]):
+            info=r['player_stats']
+            lines.insert(2,f"{r['ticker']} {info['hits']}/{info['games']} historical, estimate {r['probability']:.1%} • research")
         self.report='\n'.join(lines)[:3700]
         print('HELIX discovery',len(selected),'series',len(rows),'scores',sum(r['eligible'] for r in rows),'eligible',flush=True)
         return rows
@@ -260,6 +291,8 @@ class Universe:
         if now>=expiry or not 0<=now-cutoff<60:return
         for r in rows:
             if not r['eligible'] or not 0<=now-r['observed']<60:continue
+            lo,hi=models.WINDOW[r['category']]
+            if not r['ref'] or not lo<=r['ref']-now<=hi:continue
             yield (r['net'],r['ticker'],r['side'],int(r['price']),r['series'],r,r['n'],r['wins'])
 
     def check(self,api,p,m):
@@ -272,6 +305,12 @@ class Universe:
                 r['side']!=p['outcome'] or r['qty']!=p['qty'] or r['series']!=p['auto_series']):
             raise ValueError('No current model approval')
         meta=api.call('GET','series/'+r['series'])['series']
+        if getattr(self,'production',False):
+            event=api.call('GET','events/'+r['event'])['event']
+            if event['event_ticker']!=r['event'] or event['series_ticker']!=r['series']:raise ValueError('Event mismatch')
+            meta=models.event_fee(meta,event)
+            if models.fee(meta,p['qty'],p['price'])!=r['fees']:
+                raise ValueError('Event fee changed')
         ctx=models.context(meta,self.root,now)
         if r['series'] in signals.SYMBOLS:ctx['spot']=signals.spot(r['series'])
         book=signals.book(api,p['ticker'],p['outcome'])
@@ -288,13 +327,18 @@ class Universe:
 
     def start(self):
         def run():
-            db=ev.Ledger(self.root/'helix-models.sqlite3',time.time())
+            db=None
             while True:
                 started=time.monotonic()
-                try:self.cycle(db)
+                try:
+                    if db is None:db=ev.Ledger(self.root/'helix-models.sqlite3',time.time())
+                    self.cycle(db)
                 except Exception as exc:
                     self.current=((),{},0,0)
                     self.report='Discovery failed: '+type(exc).__name__
                     self.fail('cycle',exc)
+                    if isinstance(exc,sqlite3.Error) and db is not None:
+                        db.db.close()
+                        db=None
                 time.sleep(max(2,15-(time.monotonic()-started)))
         threading.Thread(target=run,name='public-discovery',daemon=True).start()

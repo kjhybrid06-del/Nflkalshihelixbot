@@ -21,7 +21,12 @@ class Production(unittest.TestCase):
     def test_audited_mock(self):
         self.production()
         r=next(r for r in self.u.cycle(self.db) if r['reason']=='forward_review_or_model_missing')
-        with patch.object(ops,'certified',return_value=True):
+        original=self.h.api.call
+        def fetch(method,path,**kwargs):
+            if path.startswith('events/'):
+                return {'event':dict(event_ticker=r['event'],series_ticker=r['series'])}
+            return original(method,path,**kwargs)
+        with patch.object(ops,'certified',return_value=True),patch.object(self.h.api,'call',side_effect=fetch):
             self.u.cycle(self.db)
             self.assertIn('Filled',self.h.scanner.scan()[0])
             self.h.scanner.scan()

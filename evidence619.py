@@ -62,7 +62,7 @@ class Ledger:
             self.db.execute('DELETE FROM latest WHERE seen<?',(now-86400,))
             self.db.execute('COMMIT')
         except Exception:
-            self.db.execute('ROLLBACK')
+            if self.db.in_transaction:self.db.rollback()
             raise
 
     def due(self,now):
@@ -72,6 +72,12 @@ class Ledger:
            GROUP BY ticker ORDER BY min(due) LIMIT 30""",(now,now))]
 
     def settle(self,ticker,m,now):
+        # One commit for the retry time, learner and observation outcome.
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            self._apply_settlement(ticker,m,now)
+
+    def _apply_settlement(self,ticker,m,now):
         import history
         self.db.execute('UPDATE observations SET due=? WHERE ticker=? AND resolved IS NULL',(now+600,ticker))
         self.db.execute('UPDATE paper SET due=? WHERE ticker=? AND resolved IS NULL',(now+600,ticker))
@@ -112,7 +118,7 @@ class Ledger:
                 self.db.execute("INSERT INTO reviews85 VALUES(?,'__done__',0,0,0,0,0)",(end,))
                 self.db.execute('COMMIT')
             except Exception:
-                self.db.execute('ROLLBACK')
+                if self.db.in_transaction:self.db.rollback()
                 raise
         return {g for g, in self.db.execute('SELECT cohort FROM reviews85 WHERE end=? AND enabled=1',(end,))}
 

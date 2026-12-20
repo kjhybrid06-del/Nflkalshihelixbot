@@ -5,7 +5,8 @@ import requests
 
 class Research:
     def __init__(self, path):
-        self.db=sqlite3.connect(path)
+        self.db=sqlite3.connect(path,timeout=15)
+        self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute('CREATE TABLE IF NOT EXISTS archive(source TEXT, key TEXT, observed INTEGER, payload BLOB, PRIMARY KEY(source,key,observed))')
         self.db.execute('CREATE TABLE IF NOT EXISTS cursors(source TEXT PRIMARY KEY,cursor TEXT)')
     def save(self,source,key,data):

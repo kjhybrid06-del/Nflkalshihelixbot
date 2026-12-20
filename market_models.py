@@ -1,3 +1,4 @@
+import game619
 """Read-only contract interpretation, point-in-time research and cost models."""
 from decimal import Decimal as D, ROUND_CEILING
 import csv
@@ -62,7 +63,7 @@ def lane(meta):
             if s.startswith('KXNFL'):return 'NFL props'
             if s.startswith('KXNBA'):return 'NBA props'
         return 'sports'
-    if meta.get('category') in ('Financials','Companies','Business') and STOCK.search(meta.get('title','')):
+    if stock(meta):
         return 'stock prices'
     if re.search(r'S&P 500|Nasdaq.100|Dow Jones|Russell 2000',meta.get('title',''),re.I):
         return 'indexes'
@@ -72,8 +73,9 @@ def lane(meta):
 def fee(meta,qty,price):
     if meta.get('fee_type') not in ('quadratic','quadratic_with_maker_fees'):
         return None
-    mult=D(str(meta.get('fee_multiplier') or 0))
-    if not mult.is_finite() or not 0<mult<=1:
+    if meta.get('fee_multiplier') in (None,'') or isinstance(meta.get('fee_multiplier'),bool):return None
+    mult=D(str(meta['fee_multiplier']))
+    if not mult.is_finite() or meta.get('fee_multiplier') is None or not 0<=mult<=1:
         return None
     return int((D(7)*qty*price*(100-price)*mult/10000).to_integral_value(rounding=ROUND_CEILING))
 
@@ -83,6 +85,7 @@ def cached(root,source,key,now):
     if not path.is_file():return None
     db=sqlite3.connect(f'{path.as_uri()}?mode=ro',uri=True,timeout=1)
     try:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='archive'").fetchone():return None
         row=db.execute('SELECT observed,payload FROM archive WHERE source=? AND key=? AND observed<=? ORDER BY observed DESC LIMIT 1',
                        (source,key,now)).fetchone()
         return json.loads(gzip.decompress(row[1])) if row and now-row[0]<=28800 else None
@@ -112,8 +115,9 @@ def context(meta,root,now):
     if kind in ('NBA props','NFL props','college','sports'):
         league=LEAGUES.get(s,'nba' if s.startswith('KXNBA') else 'nfl' if s.startswith('KXNFL') else '')
         if league:
-            data['events']=(cached(root,'sports',league,now) or {}).get('events',[])
+            data['events']=game619.schedule(intelligence.SPORTS[league],now) if league in intelligence.SPORTS else []
         if s in PROPS and kind=='NFL props':
+            data['logs']=game619.load(root)
             filename,field,_=PROPS[s]
             path=root/'nextgen'/(filename+'.csv.gz')
             if path.is_file() and 0<=now-path.stat().st_mtime<=172800:
@@ -122,6 +126,10 @@ def context(meta,root,now):
     if kind=='stock prices':
         matches=[x for x in intelligence.SYMBOLS if x.isalpha() and re.search(r'\b'+x+r'\b',meta['title'])]
         if len(matches)==1:symbol=matches[0]
+        if not matches:
+            for company,code in [('Apple','AAPL'),('Microsoft','MSFT'),('Nvidia','NVDA'),('Amazon','AMZN'),('Alphabet','GOOGL'),('Tesla','TSLA')]:
+                if re.search(r'\b'+company+r'\b',meta['title'],re.I):matches.append(code)
+            if len(matches)==1:symbol=matches[0]
     if symbol:
         data['indicator']=cached(root,'indicators',symbol,now)
         data['symbol']=symbol
@@ -129,20 +137,22 @@ def context(meta,root,now):
 
 
 def start_time(m,ctx):
-    event=m['event_ticker'].split('-')[-1]
-    candidates=[]
-    for game in ctx.get('events',[]):
-        if game.get('status',{}).get('type',{}).get('state')!='pre':continue
-        for contest in game.get('competitions',[]):
-            teams=[r['team']['abbreviation'] for r in contest['competitors']]
-            if m['event_ticker'].startswith('KXNFL'):
-                teams=[{'JAX':'JAC','WSH':'WAS'}.get(t,t) for t in teams]
-            if len(teams)!=2 or not any(event.endswith(''.join(x)) for x in (teams,teams[::-1])):continue
-            t=history.timestamp(game['date'])
-            if abs(t-history.timestamp(m['occurrence_datetime']))<8*3600:
-                candidates.append(t)
-    return candidates[0] if len(candidates)==1 else None
+    return game619.kickoff(m,ctx)
 
+def event_fee(meta,event):
+    data=dict(meta)
+    kind=event.get('fee_type_override')
+    mult=event.get('fee_multiplier_override')
+    if kind is not None or mult is not None:
+        data.update(fee_type=kind,fee_multiplier=mult)
+    return data
+
+def stock(meta):
+    text=' '.join(str(meta.get(k) or '') for k in ('title','sub_title','subtitle','ticker'))
+    if meta.get('category') in ('Politics','Elections','Sports'):return False
+    if re.search(r'earnings|revenue|KPI|stock ban|vote share|stock split',text,re.I):return False
+    return bool(STOCK.search(text) or (re.search(r'\b(AAPL|MSFT|NVDA|AMZN|GOOGL?|META|TSLA|Apple|Microsoft|Nvidia|Amazon|Tesla|Alphabet)\b',text,re.I)
+        and re.search(r'close[sd]?|above|below|price|\$',text,re.I)))
 
 def rules(meta,m,ctx):
     s=meta['ticker']
@@ -173,6 +183,12 @@ def rules(meta,m,ctx):
                'KXHIGHNY':'maximum temperature recorded at New York City'}[s]
         proof=(token in text and target is not None and strike in ('greater','greater_or_equal')
                and ('above' in text or 'greater than' in text) and bool(secondary))
+    if s in game619.FIELDS:
+        player=m.get('yes_sub_title','').partition(':')[0].strip()
+        proof=bool(proof and player and float(target)%1==.5 and
+            f'{player} records {int(float(target)+.5)}+ {PROPS[s][2]}'.lower() in text.lower()
+            and 'live play' in secondary.lower() and 'fair market price' in secondary.lower()
+            and any(re.match(r'https://(www[.])?nfl[.]com/',x.get('url') or '') for x in meta.get('settlement_sources',[])))
     if not text or not sources or m.get('market_type')!='binary' or float(m.get('notional_value_dollars') or 0)!=1:
         proof=False
     # Preserve exact rule text per contract for later review and pre-submit comparison.
@@ -225,8 +241,13 @@ def score(meta,m,ctx,side,now,reserve,stats):
     qty=int(200//(price+reserve))
     spread=float(ask-bid)
     bucket=int(price//5)
-    feature=proxy(meta,m,ctx,now)
+    player=None
+    if s in game619.FIELDS:
+        player=game619.sample(s,m,ctx,now,ref)
+        if not player:return None
+    feature=player['estimate'] if player else proxy(meta,m,ctx,now)
     variant='archive' if feature is not None else 'book'
+    if player:variant='logs-v2-'+player['position']+'-'+str(player['minimum'])
     if s in signals619.SYMBOLS:
         variant='spot' if 'spot' in ctx else 'book'
         proof=proof and variant=='spot'
@@ -245,6 +266,9 @@ def score(meta,m,ctx,side,now,reserve,stats):
     learner=online619.key(s,side,bucket,variant,inside and proof)
     state=getattr(stats,'experts',{}).get(learner)
     probability,experts=online619.forecast(state,probability,midpoint)
+    if player:
+        probability=feature
+        experts[0]=feature
     if not 0<=probability<=1 or not math.isfinite(probability):return None
     whole=ask==int(ask)
     cost=fee(meta,qty,int(ask)) if whole and qty else None
@@ -261,13 +285,14 @@ def score(meta,m,ctx,side,now,reserve,stats):
     threshold=.85
     confidence=min(probability,bound)
     trial=0 if blocked or confidence<threshold else 85
+    if player and not blocked:blocked='official_active_unverified'
     if not blocked:
         if confidence<threshold:blocked='below_threshold'
         elif trial==85:
             if test_n<100:blocked='holdout_below_100'
             elif prediction.lower(test_w,test_n)<.85:blocked='holdout_wilson'
             elif pnl<=0 or error>=base_error:blocked='holdout_performance'
-    return dict(forward_pass=bool(promoted),learner=learner,experts=experts,ticker=ticker,event=event,series=s,category=kind,side=side,group=group,
+    return dict(player_stats=player,forward_pass=bool(promoted),learner=learner,experts=experts,ticker=ticker,event=event,series=s,category=kind,side=side,group=group,
                 digest=digest,model=variant,rule=m.get('rules_primary',''),secondary=m.get('rules_secondary',''),
                 target=m.get('floor_strike'),observed=now,ref=ref,price=price,qty=qty,midpoint=midpoint,
                 probability=probability,bound=bound,fees=cost,slippage=slip,net=net,

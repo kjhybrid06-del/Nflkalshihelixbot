@@ -1,3 +1,5 @@
+See UPDATE.md for this release, deployment notes and limitations. /learning reports settlement learning.
+
 Public read diagnostics update based on GitHub 495d84c. Untested. Railway reports HTTP status, retries, cooldowns and scan rejection counts. Only discovery GET requests retry. Order handling is unchanged.
 
 # HELIX 619 automatic worker

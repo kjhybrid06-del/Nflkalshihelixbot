@@ -466,6 +466,8 @@ class Helix:
             if cmd=='/reconcile':return ops.reconcile(self)
             if cmd=='/help':return '/ready /status /resume /auto on /auto learn /stop /auto /paper /review /universe /risk /balance /positions /orders /reconcile /diagnostics /research'
             if cmd in ('/watch','/approve','/buy','/sell','/stake'):return 'Manual execution disabled in production.'
+        if cmd=='/learning':
+            return self.store.get('fill_accuracy','Filled forecasts pending')+'\n'+self.scanner.universe.paper_report
         if cmd=='/paper':
             return self.scanner.universe.paper_report if self.scanner.universe else 'Scanner starting'
         if cmd=='/review':
@@ -625,6 +627,8 @@ def main():
     refresh.start(h.scanner,DB_PATH)
     u=h.scanner.universe=universe619.Universe(DB_PATH,BASE,FEE_RESERVE_CENTS)
     u.production=True
+    import game619
+    game619.start(u.root)
     u.start();nextgen.start();intelligence.start(Kalshi)
     started=int(time.time())
     inbox=queue.Queue(32)
@@ -700,7 +704,7 @@ def main():
                 h.store.put('delivery_failed',False)
                 h.store.put('outbox',out[1:])
         except Exception as exc:
-            print('Worker retry',type(exc).__name__,flush=True)
+            print('Worker retry',type(exc).__name__,getattr(exc,'sqlite_errorname',''),flush=True)
             time.sleep(3)
 
 if __name__=='__main__':main()
