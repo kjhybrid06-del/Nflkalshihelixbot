@@ -17,5 +17,5 @@ def status():
         ok=[]; failed=[]
         for key,ts,payload in rows:
             d=json.loads(gzip.decompress(payload)); (ok if d.get('ok') else failed).append(key if d.get('ok') else f"{key} ({d.get('http_status') or d.get('error','unknown')})")
-        return '85% minimum probability gate configured.\nSuccessful collectors: '+(', '.join(ok) or 'none')+'\nFailed collectors: '+(', '.join(failed) or 'none')+'\nAutonomous entries blocked: no independently validated market-specific model.'
+        return '85% minimum probability gate configured.\nSuccessful collectors: '+(', '.join(ok) or 'none')+'\nFailed collectors: '+(', '.join(failed) or 'none')+'\nUse /auto for forward calibration status. Estimates are unvalidated.'
     finally:r.db.close()

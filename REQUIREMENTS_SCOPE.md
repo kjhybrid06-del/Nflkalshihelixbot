@@ -1,3 +1,5 @@
+Historical scope from the original main branch. See README.md for current operation and limitations.
+
 # H619 master development scope
 Implemented: existing live order engine, NFL Next Gen cache, periodic Kalshi archive, best-effort ESPN scoreboards across listed leagues, Yahoo chart history for seed symbols, basic momentum/volatility indicators, daily equity loss entry cutoff, research summary. No credentials embedded. External endpoints are unofficial where applicable and may fail or restrict use. No historical datasets are bundled; collectors run after deployment. 
 Pending: full historical sports/player/college feeds, injury/weather, all financial symbols and earnings, market-to-underlying mapping, validated predictions, settlement-linked learning, automatic exits/profit taking, complete risk validation, licensed books/research ingestion. Research data does not authorize trades. Existing manual live execution is not newly verified. Keep paused. Daily cutoff is based on marked equity and observed daily baseline, not guaranteed maximum loss; positions may lose more. 

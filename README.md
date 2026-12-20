@@ -1,19 +1,69 @@
-# HELIX 619 research foundation — not production release
-Original uploaded bot.py preserved unchanged. Do not deploy as a completed upgrade. Existing bot supports real user-approved orders and standing watches; keep paused. No secrets included.
+# HELIX 619
 
-Run `python -m unittest test_research` for offline archive/scoring tests. Run `python collect.py` in an environment with the existing bot dependencies and writable DB directory to attempt bounded Kalshi market and historical collection. Data is gzip-compressed inside a separate SQLite database. Endpoint compatibility and network access have not been tested. Collection is manual, not scheduled. No external datasets bundled. JSON import is available through Research.import_json for licensed data.
+Based on kjhybrid06-del/Nflkalshihelixbot main efbc58400c66c6682254a269a586ecc2b0164004.
+This package starts paused. It contains code capable of sending real orders.
+No deployment, authenticated Kalshi requests, real orders or Telegram messages were performed during verification.
 
-Remaining: sports feeds (NFL, NBA, WNBA, NCAA, MLB, NHL, soccer, NASCAR, F1, tennis, golf, combat sports), player/college history, injury and weather mapping, equity/crypto/commodity feeds, market-specific mapping, historical backtesting, validated probability models, $5 loss cutoff, profit-taking, automatic learning and deployment tests. Brier scoring is an evaluation utility, not a predictive model. No automatic strategy promotion. No copyrighted books bundled. Direct brokerage trading is outside this package.
+## Running the worker
 
-## Next Gen Stats integration
-Read-only collector starts in a daemon thread with bot.py, refreshes daily, stores compressed CSVs beside the existing database in nextgen/. No new credentials. /ngsstatus reports cache age; /ngs FULL PLAYER NAME shows up to three recent weekly rows per category, excluding season aggregates. Source: https://nflreadr.nflverse.com/reference/load_nextgen_stats.html . Historical data since 2016, subject to source availability and participation thresholds. Network downloads not verified; offline tests use fixtures. No prediction or order decisions use these data yet. The prior research foundation limitations still apply; not a complete production release.
+Keep the existing Railway service, GitHub branch linkage, Procfile, railway.json,
+requirements.txt and environment secrets. Apply the source tree at repository root.
+Use one worker with its persistent volume mounted at /data. Preserve the existing
+SQLite file and back it up before upgrading. The new samples table is additive.
+The start command remains `python bot.py`. No new secrets are needed.
+Keep KALSHI_BASE_URL, KALSHI_API_KEY_ID, KALSHI_PRIVATE_KEY, TELEGRAM_BOT_TOKEN,
+TELEGRAM_CHAT_ID, HELIX_DB_PATH, POLL_SECONDS and FEE_RESERVE_CENTS_PER_CONTRACT
+as configured. Use a private Telegram chat since the bot trusts the configured chat ID.
 
-## Update: decision safety foundation
-/auto and /collectors report collector successes and failures and model readiness. The decision gate requires a conservative 95% Wilson lower bound of at least 85%, at least 100 labeled observations, and positive expected value after a conservative fee reserve. This helper is not a trained model and is not wired to autonomous execution. Existing manual orders and watches remain separate. New buys are additionally capped by remaining daily equity loss budget; this cannot guarantee a maximum loss on existing positions. No autonomous profit-taking is implemented. Keep paused pending validation. Upload only bot.py, decision.py, test_decision.py and README.md over the existing master deployment, or upload the full archive.
+1. Check /status and /watches. Send /auto learn to collect observations without
+   enabling autonomous orders. Leave manual trading paused for observation only.
+2. Check /auto for settled side counts and scan diagnostics. /collectors reports
+   separate research feeds. /balance and /risk require authenticated Kalshi access.
+3. For real orders, LIVE_TRADING_ENABLED must be true and the account must pass
+   /arm checks. /arm also activates existing standing watches. Review them first.
+   /auto on then grants ongoing authority for both autonomous entries and exits.
+4. /auto off stops autonomous entries and exits. /stop disarms all order paths.
+   Neither liquidates positions. Restarting requires rearming and reselecting a mode.
+   Telegram polling failures suspend scans. Review /orders and /positions directly
+   against Kalshi after failures. /reconcile only clears submissions it can locate.
+   Manually supervise ambiguous fills, fractional balances and externally altered positions.
 
-Repair: scoreboard fallback and HTTP diagnostics; daily loss entry budget includes current holdings value. No validated prediction model or autonomous execution added. Network compatibility unverified.
+## Strategy and limits
 
-## Prediction research update
-`/forecast BTC-USD 100000` (example threshold only) evaluates a next-daily-close threshold using trailing returns and chronological holdout diagnostics. This is not a Kalshi contract mapping or independent validation. The 85% gate is not a guaranteed win rate. Autonomous orders remain blocked; sports prediction and automated exits remain unimplemented. Existing live manual order path is unchanged. Keep paused. Offline tests: `python -m unittest discover`.
+The configurable HELIX_AUTO_SERIES default is KXBTC15M,KXETH15M.
+These are crypto contracts. NFL Next Gen, sports scoreboards and /forecast remain
+research tools. There is no validated sports model. Use comparable binary series only.
+The worker samples up to 100 open markets per series per scan, roughly every 30 seconds
+plus polling and network time. It records the first eligible whole-cent ask per event
+and side 2–5 minutes before close. It later fetches finalized YES/NO results.
+Each series, side and five-cent ask bucket needs 100 settled observations. A fresh
+database cannot immediately trade. Only new observations compete for entry.
+The scanner ranks by the 95% Wilson lower bound minus ask and a two-cent fee estimate.
+The bound must reach 85% and expected net value must be positive. This empirical
+estimate has no independent performance validation. Correlated outcomes, selection
+effects, stale quotes and regime changes can invalidate it. No return is guaranteed.
 
-Contract discovery update: /series SERIES queries the Kalshi series directly; /contract TICKER shows actual returned rules and prices; /audit TICKER reports missing metadata and unresolved settlement validation. These commands are read-only. Research holdout now evaluates each historical prediction's own side rather than selecting by today's side. Relative-threshold tests are not contract settlement backtests. No autonomous entries or exits added; boxing remains unresolved. No live API testing performed for this update.
+One autonomous submission per ticker, at most one per scan. The $2 buy budget includes
+the existing reserve of at least 20 cents per contract. Whole contracts may spend less.
+Manual /stake, approvals and watches retain separate sizing and do not use the model.
+New buys share a 25% current equity limit accounting for marked holdings and cost
+basis, plus the original daily headroom check. A $5 observed equity loss locks buys
+for the UTC day. The baseline is the first account reading of that day, adjusted
+for applied transfers. Open marked value reduces available daily budget. This cannot
+guarantee a maximum realized loss, especially with outages or outside activity.
+
+Automatic exits target at least one cent estimated net gain for the full remaining
+bot position after reported basis, fees paid and two cents per contract for sale.
+Only standard quadratic series with multiplier up to one qualify. Entries are
+fill-or-kill. Exits are reduce-only immediate-or-cancel and can partially fill.
+Fees, liquidity and changing prices can prevent profits. Avoid concurrent trading
+in the same account. The bot cannot identify individual lots after outside trades.
+
+## Verification
+
+Install with `python -m pip install -r requirements.txt`. Run `python -m unittest discover -v`.
+Tests use fixtures, temporary SQLite storage and a simulated signed HTTP exchange.
+Public read-only Kalshi market and fee lookups succeeded for both default series.
+Live settlement collection through a complete cycle, credentials, fills, real fees,
+Railway persistence, Telegram delivery and strategy profitability remain unverified.
+See REQUIREMENTS_SCOPE.md for the original research backlog.

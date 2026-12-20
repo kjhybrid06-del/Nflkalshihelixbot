@@ -33,4 +33,4 @@ def audit(api,ticker):
     m=api.market(ticker)
     if m.get('ticker')!=ticker:raise ValueError('Ticker mismatch')
     missing=[k for k in ('rules_primary','close_time','status') if not m.get(k)]
-    return 'Contract audit: '+ticker+'\n'+('Missing metadata: '+', '.join(missing) if missing else 'Required basic metadata present.')+'\nNo independently verified settlement feed or contract-specific backtest. Autonomous entry remains blocked.'
+    return 'Contract audit: '+ticker+'\n'+('Missing metadata: '+', '.join(missing) if missing else 'Required basic metadata present.')+'\nNo independently verified settlement feed or contract-specific backtest. This audit is blocked from placing orders. Check /auto separately.'
