@@ -13,3 +13,9 @@ Use /learning for automatic settlement learning and separate calibration of fill
 Six narrow checks passed before final edits. The archived Sunday schedule matched 3,195 listings. Using representative NFL metadata, 2,263 YES quotes had sufficient matched data and pricing for a research estimate. No additional tests after the request to stop. The last schedule fallback, fill reporting and fee recheck changes are untested. No live trade, Railway deployment, private account or Telegram delivery verified. Earlier reports and public scans describe older builds.
 
 SQLite changes cover archive initialization races, concurrent access and recovery of the model database connection. Railway now logs the SQLite error name and source location. The exact original OperationalError cannot be confirmed without the corresponding Railway exception. No database reset is required.
+
+## One-day cutoff override (2026-12-20)
+bot.py: CUTOFF_OVERRIDE_DAY='2026-12-20' (Central date) disables the $5 daily equity-loss cutoff and clears any latched halt for that day only. It expires automatically at Central midnight and the normal cutoff applies again. The $2 per-trade ceiling, 25% combined exposure limit, qualification gates and owner STOP remain active. A saved owner stop still needs RESUME.
+
+## Live by default (2026-12-20)
+bot.py: LIVE_TRADING_ENABLED now defaults to true (set it to false to disable). With it on, startup arms the bot and sets auto mode ON unless a saved owner stop or a saved /auto off or learn preference exists in the volume. Paper reporting (/paper, /review) keeps running alongside. If a stop is saved, send RESUME; if auto was set to learn or off, send /auto on.

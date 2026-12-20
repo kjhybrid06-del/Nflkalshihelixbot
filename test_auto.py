@@ -7,6 +7,8 @@ import autonomous
 import bot
 from test_bot import Response
 
+bot.CUTOFF_OVERRIDE_DAY = None  # tests exercise the normal cutoff
+
 SERIES = 'KXBTC15M'
 EVENT = SERIES+'-DEMO'
 TICKER = EVENT+'-00'
@@ -258,3 +260,11 @@ class AutoTests(unittest.TestCase):
         self.assertEqual(len(self.x.writes),2)
         self.assertNotEqual(self.x.writes[0]['ticker'],self.x.writes[1]['ticker'])
         self.assertEqual(self.x.writes[1]['count'],'2.00')
+
+
+class OverrideTests(unittest.TestCase):
+    def test_override_is_date_scoped(self):
+        with patch.object(bot,'today',return_value='2026-12-20'),patch.object(bot,'CUTOFF_OVERRIDE_DAY','2026-12-20'):
+            self.assertTrue(bot.cutoff_overridden())
+        with patch.object(bot,'today',return_value='2026-12-21'),patch.object(bot,'CUTOFF_OVERRIDE_DAY','2026-12-20'):
+            self.assertFalse(bot.cutoff_overridden())

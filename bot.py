@@ -39,7 +39,7 @@ KEY_PEM = os.getenv('KALSHI_PRIVATE_KEY', '').replace('\\n', '\n')
 TOKEN = os.getenv('TELEGRAM_BOT_TOKEN', '')
 CHAT = os.getenv('TELEGRAM_CHAT_ID', '')
 DB_PATH = os.getenv('HELIX_DB_PATH', '/data/helix.sqlite3')
-LIVE = os.getenv('LIVE_TRADING_ENABLED', 'false').lower() == 'true'
+LIVE = os.getenv('LIVE_TRADING_ENABLED', 'true').lower() == 'true'  # default ON; set false to disable
 FEE_RESERVE_CENTS = max(20, int(os.getenv('FEE_RESERVE_CENTS_PER_CONTRACT', '20')))
 POLL_SECONDS = max(4, int(os.getenv('POLL_SECONDS', '8')))
 HTTP = requests.Session()
@@ -54,6 +54,10 @@ def cents(value):
 
 def dollars(value): return f'${D(value)/100:,.2f}'
 def today(): return dt.datetime.now(ops.CT).date().isoformat()
+
+# One-day owner override of the $5 daily loss cutoff (Central date). Expires automatically.
+CUTOFF_OVERRIDE_DAY='2026-12-20'
+def cutoff_overridden(): return today()==CUTOFF_OVERRIDE_DAY
 
 
 def signed(key, timestamp, method, path):
@@ -258,12 +262,14 @@ class Helix:
                   for x in self.api.positions() if autonomous.position(x))
         room=max(0,min(room,risk-max(exposure,basis)))
         loss=max(0,anchor['equity']+net_transfers-equity)
-        if loss>=500 and self.store.get('halt_day')!=anchor['day']:
+        if cutoff_overridden() and self.store.get('halt_day')==anchor['day']:
+            self.store.put('halt_day',None)
+        if loss>=500 and not cutoff_overridden() and self.store.get('halt_day')!=anchor['day']:
             self.store.put('halt_day',anchor['day'])
             if getattr(self,'production',False):
                 self.store.put('outbox',self.store.get('outbox',[])+['$5 daily cutoff reached. Entries paused until Central midnight.'])
         halted=self.store.get('halt_day')==anchor['day']
-        daily_room=0 if halted else max(0,500-loss-exposure)
+        daily_room=cash if cutoff_overridden() else (0 if halted else max(0,500-loss-exposure))
         return {'daily_room':daily_room,'cash':cash,'equity':equity,'risk':risk,'room':room,'net_transfers':net_transfers,'daily_loss':max(0,anchor['equity']+net_transfers-equity)}
 
     def startup(self):
@@ -339,7 +345,7 @@ class Helix:
         if p['action']=='buy' and fresh>p['price']:raise RuntimeError('Buy price increased; request new proposal')
         if p['action']=='sell' and fresh<p['price']:raise RuntimeError('Sell price decreased; request new proposal')
         if p['action']=='buy':
-            if acct['daily_loss']>=500: raise RuntimeError('Daily equity loss cutoff reached ($5); new buys blocked')
+            if acct['daily_loss']>=500 and not cutoff_overridden(): raise RuntimeError('Daily equity loss cutoff reached ($5); new buys blocked')
             cost=p['qty']*(p['price']+FEE_RESERVE_CENTS)
             if cost>acct['daily_room']:raise RuntimeError('Order exceeds remaining daily loss budget')
             if cost>p['max_cents'] or cost>acct['cash'] or cost>acct['room']:
