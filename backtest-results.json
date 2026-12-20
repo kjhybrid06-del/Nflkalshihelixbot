@@ -33,6 +33,10 @@
         "sum_one_contract_fees_cents": 565
       }
     },
+    "trade_count": 0,
+    "win_rate": null,
+    "max_realized_drawdown_cents": 0,
+    "slippage_cents": 0,
     "trades": [],
     "net_cents": 0,
     "fees_cents": 0,
@@ -65,6 +69,52 @@
         "sum_one_contract_fees_cents": 565
       }
     },
+    "trade_count": 0,
+    "win_rate": null,
+    "max_realized_drawdown_cents": 0,
+    "slippage_cents": 0,
+    "trades": [],
+    "net_cents": 0,
+    "fees_cents": 0,
+    "initial_cents": 10000
+  },
+  "advanced": {
+    "counts": {
+      "observations": 25049,
+      "sample_ready": 17052,
+      "wilson_ready": 1034,
+      "qualified": 0
+    },
+    "diagnostics": {
+      "KXBTC15M": {
+        "scored_sides": 8725,
+        "brier": 0.166857,
+        "ask_brier": 0.166209,
+        "wilson_ready_sides": 469,
+        "wins": 458,
+        "sum_one_contract_asks_cents": 45819,
+        "sum_one_contract_fees_cents": 469,
+        "matched_count": 8725,
+        "overlay_brier": 0.166777,
+        "matched_baseline_brier": 0.166857
+      },
+      "KXETH15M": {
+        "scored_sides": 8327,
+        "brier": 0.159926,
+        "ask_brier": 0.15886,
+        "wilson_ready_sides": 565,
+        "wins": 550,
+        "sum_one_contract_asks_cents": 54342,
+        "sum_one_contract_fees_cents": 565,
+        "matched_count": 8327,
+        "overlay_brier": 0.159961,
+        "matched_baseline_brier": 0.159926
+      }
+    },
+    "trade_count": 0,
+    "win_rate": null,
+    "max_realized_drawdown_cents": 0,
+    "slippage_cents": 0,
     "trades": [],
     "net_cents": 0,
     "fees_cents": 0,

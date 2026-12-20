@@ -38,6 +38,10 @@ class Exchange:
         close = dt.datetime.now(dt.timezone.utc)+dt.timedelta(seconds=210)
         m = dict(ticker=TICKER,event_ticker=EVENT,status='active',rules_primary='Fixture',
                  close_time=close.isoformat(),yes_ask=self.ask,yes_bid=self.bid,no_ask=100-self.bid)
+        m.update(floor_strike=100,strike_type='greater_or_equal')
+        if path.endswith('/orderbook'):
+            return Response(dict(orderbook_fp=dict(
+                yes_dollars=[[str(self.bid/100),'20']],no_dollars=[[str((100-self.ask)/100),'20']])))
         if path.startswith('markets/OLD'):
             return Response(dict(market=dict(ticker=path.split('/')[1],status='finalized',result='yes')))
         return Response({
@@ -58,6 +62,15 @@ class AutoTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
         self.x = Exchange()
+        def fake_spot(series):
+            import time
+            now=time.time()
+            end=int(now)//60*60
+            return dict(autonomous.signals.indicators({end-60*i:(100,1) for i in range(90)},now),
+                        last=100,asof=now)
+        fake=patch.object(autonomous.signals,'spot',side_effect=fake_spot)
+        fake.start()
+        self.addCleanup(fake.stop)
         api = bot.Kalshi('fixture','',base='https://exchange.invalid/v2',session=self.x)
         api.key = ed25519.Ed25519PrivateKey.generate()
         self.h = bot.Helix(api,bot.Store(':memory:'))
@@ -180,3 +193,63 @@ class AutoTests(unittest.TestCase):
         with patch.object(autonomous,'fees_supported',return_value=False):
             self.scan()
         self.assertFalse(self.x.writes)
+
+    def test_startup_without_routine_pause(self):
+        self.assertIn('LIVE AUTO ON',self.h.startup())
+        self.assertFalse(self.h.watches_enabled)
+        self.assertTrue(self.h.store.get('armed'))
+        self.assertEqual(self.h.scanner.mode,'on')
+        self.assertFalse(self.x.writes)
+
+    def test_emergency_stop_persists(self):
+        self.h.startup()
+        self.h.command('/stop')
+        again=bot.Helix(self.h.api,self.h.store)
+        self.assertIn('STOPPED',again.startup())
+        self.assertFalse(again.store.get('armed'))
+        self.assertEqual(again.scanner.scan(),[])
+        again.command('/arm')
+        again.command('/auto on')
+        self.assertIn('LIVE AUTO ON',again.startup())
+
+    def test_disabled_and_explicit_learning(self):
+        with patch.object(bot,'LIVE',False):
+            self.h.startup()
+            self.assertEqual(self.h.scanner.mode,'learn')
+            self.assertFalse(self.h.store.get('armed'))
+        self.h.command('/auto learn')
+        self.h.startup()
+        self.assertEqual(self.h.scanner.mode,'learn')
+
+    def test_unknown_submission_blocks_restart(self):
+        self.enable()
+        self.x.timeout=True
+        self.scan()
+        self.assertIn('STOPPED',self.h.startup())
+        self.assertFalse(self.h.store.get('armed'))
+        self.assertEqual(len(self.x.writes),1)
+
+    def test_insufficient_depth(self):
+        self.enable()
+        with patch.object(autonomous.signals,'book',return_value={'ask':70,'depth':.25}):
+            self.scan()
+        self.assertFalse(self.x.writes)
+
+    def test_signal_recheck_prevents_stale_submission(self):
+        self.enable()
+        good=dict(ask=70,depth=50,spread=2)
+        with patch.object(autonomous.signals,'book',side_effect=[good,dict(good,ask=71)]):
+            with self.assertRaises(ValueError):
+                self.scan()
+        self.assertFalse(self.x.writes)
+
+    def test_new_entry_uses_account_limits_after_settlement(self):
+        self.enable()
+        self.scan()
+        self.assertEqual(len(self.x.writes),1)
+        self.x.cash=2050
+        with patch(__name__+'.EVENT',SERIES+'-NEXT'),patch(__name__+'.TICKER',SERIES+'-NEXT-00'):
+            self.scan()
+        self.assertEqual(len(self.x.writes),2)
+        self.assertNotEqual(self.x.writes[0]['ticker'],self.x.writes[1]['ticker'])
+        self.assertEqual(self.x.writes[1]['count'],'2.00')

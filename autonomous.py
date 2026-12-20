@@ -7,6 +7,8 @@ from decimal import Decimal as D
 
 import decision
 import history
+import signals619 as signals
+import requests
 
 SERIES = tuple(dict.fromkeys(s.strip().upper() for s in
     os.getenv('HELIX_AUTO_SERIES', 'KXBTC15M,KXETH15M').split(',')))
@@ -33,7 +35,7 @@ def fees_supported(api, series):
     data = api.call('GET', 'series/' + series)['series']
     return (data['ticker'] == series and data['fee_type'] in
             ('quadratic', 'quadratic_with_maker_fees')
-            and 0 < D(str(data['fee_multiplier'])) <= 1)
+            and D(str(data['fee_multiplier'])) == 1)
 
 
 class Scanner:
@@ -45,6 +47,8 @@ class Scanner:
         self.reserve = reserve
         self.mode = 'off'
         self.summary = 'No scan yet'
+        self.monitor = 'No position scan yet'
+        self.latest = {}
         self.progress = 'No snapshot loaded'
         self.db.execute("""CREATE TABLE IF NOT EXISTS samples(
             event TEXT, side TEXT, ticker TEXT, series TEXT, bucket INTEGER,
@@ -56,7 +60,7 @@ class Scanner:
     def status(self):
         from prediction import lower
         lines = [f'Auto {self.mode} | 85% Wilson minimum | 100 settlements/group | $2 cap',
-                 self.progress, self.summary]
+                 self.progress, self.summary, self.monitor, *self.latest.values()]
         for series in SERIES:
             rows = self.db.execute("""SELECT side,bucket,count(win),coalesce(sum(win),0),
                     count(*)-count(win) FROM samples WHERE series=? GROUP BY side,bucket""",
@@ -106,10 +110,29 @@ class Scanner:
                     wins,n = self.db.execute("""SELECT coalesce(sum(win),0),count(win)
                         FROM samples WHERE series=? AND side=? AND bucket=?""",
                         (series,side,bucket)).fetchone()
-                    # Standard quadratic taker fee <= 1.75 cents, rounded up.
-                    bound = decision.gate(wins,n,price,fee=2)
-                    if bound:
-                        yield (100*bound-price-2, ticker, side, price, series, bound, n)
+                    qty = 200//(price+self.reserve)
+                    if not qty or n<100:
+                        continue
+                    try:
+                        signal = signals.evaluate(self.api,m,series,side,price,wins,n,qty)
+                    except (KeyError,ValueError,TypeError,ArithmeticError,RuntimeError,requests.RequestException) as exc:
+                        self.latest[series,side] = f'{ticker} {side} skipped: {type(exc).__name__}'
+                        continue
+                    self.latest[series,side] = (
+                        f"{ticker} {side} | n={n} | p={signal['probability']:.2%} | Wilson {signal['bound']:.2%} | "
+                        f"net {signal['net']:+.2f}¢ incl. {signal['fees']}¢ fees and {signal['slippage']:.2f}¢ slip")
+                    if signal['allowed']:
+                        yield (signal['conservative'],ticker,side,price,series,signal,n,wins)
+
+    def recheck(self,p,m):
+        if p.get('target')!=float(m['floor_strike']):
+            raise RuntimeError('Contract target changed')
+        wins,n=self.db.execute("""SELECT coalesce(sum(win),0),count(win) FROM samples
+            WHERE series=? AND side=? AND bucket=?""",
+            (p['auto_series'],p['outcome'],p['price']//5)).fetchone()
+        check=signals.evaluate(self.api,m,p['auto_series'],p['outcome'],p['price'],wins,n,p['qty'])
+        if not check['allowed'] or time.time()-p['created']>30:
+            raise RuntimeError('Stale or unqualified entry')
 
     def submit(self, ticker, side, action, qty, price, series, **details):
         import uuid
@@ -166,6 +189,7 @@ class Scanner:
             self.h.ready()
             a = self.h.account()
             positions = {r['ticker']:r for r in self.api.positions() if position(r)}
+            self.monitor = f"Positions {len(positions)} | cash ${a['cash']/100:.2f} | available entry budget ${min(a['cash'],a['room'],a['daily_room'])/100:.2f}"
             result = self.exit(positions)
             if result:
                 return result
@@ -173,7 +197,7 @@ class Scanner:
         self.summary = f'{len(ranked)} qualifying quotes'
         if self.mode != 'on' or not ranked:
             return []
-        for _,ticker,side,price,series,bound,n in ranked:
+        for _,ticker,side,price,series,signal,n,wins in ranked:
             qty = 200 // (price+self.reserve)
             cost = qty*(price+self.reserve)
             if (ticker in positions or not qty or cost > min(a['room'],a['cash'],a['daily_room'])
@@ -181,5 +205,6 @@ class Scanner:
                     WHERE json_extract(p.v,'$.ticker')=?""",(ticker,)).fetchone()):
                 continue
             if fees_supported(self.api,series):
-                return self.submit(ticker,side,'buy',qty,price,series,bound=bound,samples=n)
+                return self.submit(ticker,side,'buy',qty,price,series,target=signal['target'],
+                                   signal=signal,samples=n,wins=wins)
         return []

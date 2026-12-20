@@ -6,6 +6,9 @@ import json
 import datetime as dt
 
 import decision
+import signals619 as signals
+import gzip
+from pathlib import Path
 import history
 from prediction import lower
 
@@ -28,10 +31,17 @@ def exit_at(row, side, entry_ts, qty, cost, take_profit):
     return row[3],int(row[4]==side)*qty*100,0
 
 
-def replay(rows, take_profit=True, bankroll=10000):
+def load_inputs():
+    with gzip.open(Path(__file__).with_name('spot90.json.gz'),'rt') as f:
+        data=json.load(f)
+    return data['targets'],{s:{int(t):v for t,v in b.items()} for s,b in data['bars'].items()}
+
+
+def replay(rows, take_profit=True, bankroll=10000, inputs=None):
     # At equal timestamps, rank all candidates on exactly the same prior evidence.
     entries = sorted((t,r[1],s,p,r) for r in rows for t,s,p in history.observations(r))
     groups = defaultdict(Counter)
+    cache = {}
     pending, payments, trades = [],[],[]
     used = set()
     diag = Counter(observations=0,sample_ready=0,wilson_ready=0,qualified=0)
@@ -71,11 +81,38 @@ def replay(rows, take_profit=True, bankroll=10000):
                     stats['ask_cents'] += price
                     stats['taker_fee_cents'] += fee(1,price)
             bound = decision.gate(w,n,price,fee=2)
+            score = (bound or 0)*100-price-2
+            slip = 0
+            if inputs is not None and n>=100:
+                targets,bars = inputs
+                symbol = signals.SYMBOLS[key[0]]
+                ask,bid = next((a,b) for t,a,b in row[-1] if t==ts)
+                if ticker not in targets or None in (ask,bid) or ask<=bid:
+                    diag['missing_market']+=1
+                    bound=None
+                else:
+                    try:
+                        if (symbol,ts) not in cache:
+                            cache[symbol,ts]=signals.indicators(bars[symbol],ts)
+                        values=cache[symbol,ts]
+                    except ValueError:
+                        diag['missing_bars']+=1
+                        bound=None
+                    else:
+                        sig=signals.estimate(values,targets[ticker],row[2]-ts,side,w,n,price,
+                                             (ask-bid)/100,200//(price+20))
+                        stats['overlay_n']+=1
+                        stats['overlay_error']+=(sig['probability']-outcome)**2
+                        stats['matched_error']+=(w/n-outcome)**2
+                        score=sig['conservative']
+                        slip=sig['slippage']
+                        if not sig['allowed']:
+                            bound=None
             if bound:
                 diag['qualified']+=1
-                ranked.append((bound*100-price-2,ticker,side,price,bound,n,row))
+                ranked.append((score,ticker,side,price,bound,n,row,slip))
             heapq.heappush(pending,(row[3],key,int(side==row[4])))
-        for _,ticker,side,price,bound,n,row in sorted(ranked,reverse=True):
+        for _,ticker,side,price,bound,n,row,slip in sorted(ranked,reverse=True):
             qty = 200//(price+20)
             reserved = qty*(price+20)
             # Serialize positions so unobserved marks or proceeds cannot finance another entry.
@@ -85,11 +122,11 @@ def replay(rows, take_profit=True, bankroll=10000):
             used.add(ticker)
             entry_fee = fee(qty,price)
             cost = qty*price+entry_fee
-            cash -= cost
+            cash -= cost+slip
             end,received,exit_fee = exit_at(row,side,ts,qty,cost,take_profit)
             heapq.heappush(payments,(end,received))
             trades.append(dict(ticker=ticker,side=side,ts=ts,ask_cents=price,qty=qty,
-                lower_bound=bound,n=n,exit_ts=end,net_cents=received-cost,
+                lower_bound=bound,n=n,exit_ts=end,net_cents=received-cost-slip,slippage_cents=slip,
                 fees_cents=entry_fee+exit_fee,settlement=row[4]))
             break
     metrics = {}
@@ -100,7 +137,20 @@ def replay(rows, take_profit=True, bankroll=10000):
             wilson_ready_sides=stats['wilson_ready'],wins=stats['wilson_wins'],
             sum_one_contract_asks_cents=stats['ask_cents'],
             sum_one_contract_fees_cents=stats['taker_fee_cents'])
-    return dict(counts=dict(diag),diagnostics=metrics,trades=trades,net_cents=sum(t['net_cents'] for t in trades),
+        if stats['overlay_n']:
+            metrics[series].update(matched_count=stats['overlay_n'],
+                 overlay_brier=round(stats['overlay_error']/stats['overlay_n'],6),
+                 matched_baseline_brier=round(stats['matched_error']/stats['overlay_n'],6))
+    value=peak=bankroll
+    drawdown=0
+    for trade in trades:
+        value+=trade['net_cents']
+        peak=max(peak,value)
+        drawdown=max(drawdown,peak-value)
+    return dict(counts=dict(diag),diagnostics=metrics,trade_count=len(trades),
+                win_rate=sum(t['net_cents']>0 for t in trades)/len(trades) if trades else None,
+                max_realized_drawdown_cents=drawdown,
+                slippage_cents=sum(t['slippage_cents'] for t in trades),trades=trades,net_cents=sum(t['net_cents'] for t in trades),
                 fees_cents=sum(t['fees_cents'] for t in trades),initial_cents=bankroll)
 
 
@@ -112,7 +162,8 @@ def report():
         contracts=dict(Counter(r[0].split('-')[0] for r in rows)),
         with_quotes=sum(bool(r[-1]) for r in rows),
         with_whole_cent_entries=sum(bool(list(history.observations(r))) for r in rows),
-        profit_taking=replay(rows),hold_to_settlement=replay(rows,False))
+        profit_taking=replay(rows),hold_to_settlement=replay(rows,False),
+        advanced=replay(rows,inputs=load_inputs()))
 
 
 if __name__ == '__main__':

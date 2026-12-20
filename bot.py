@@ -8,7 +8,7 @@ import intelligence
 
 No mock execution. Manual orders and separately enabled autonomous trading;
 market analysis is price-based, NOT a sports probability model. Runs as one
-Railway worker with a mounted persistent /data volume. Starts paused.
+Railway worker with a mounted persistent /data volume. Auto-start follows the live flag and persistent stop state.
 """
 import base64
 import datetime as dt
@@ -225,6 +225,7 @@ class Store:
 class Helix:
     def __init__(self,api=None,store=None):
         self.api=api or Kalshi();self.store=store or Store()
+        self.watches_enabled=False
         self.scanner=autonomous.Scanner(self,quote,FEE_RESERVE_CENTS)
 
     def account(self):
@@ -253,6 +254,22 @@ class Helix:
         halted=self.store.get('halt_day')==anchor['day']
         daily_room=0 if halted else max(0,500-loss-exposure)
         return {'daily_room':daily_room,'cash':cash,'equity':equity,'risk':risk,'room':room,'net_transfers':net_transfers,'daily_loss':max(0,anchor['equity']+net_transfers-equity)}
+
+    def startup(self):
+        """After historical seeding, enable eligible autonomous orders on live deployments."""
+        self.watches_enabled=False
+        if self.store.unknown() or self.store.get('emergency_stop',False):
+            self.scanner.mode='off'
+            self.store.put('armed',False)
+            return 'STOPPED or unresolved. Check /status and /orders.'
+        if not LIVE or self.store.get('auto_preference','on')!='on':
+            self.scanner.mode=self.store.get('auto_preference','learn') if LIVE else 'learn'
+            return 'Live disabled or auto off. Check /status.'
+        if DB_PATH=='/data/helix.sqlite3' and not os.path.ismount('/data'):
+            raise RuntimeError('Missing persistent volume')
+        self.store.put('armed',True)
+        self.scanner.mode='on'
+        return 'LIVE AUTO ON. /stop halts orders. /auto shows eligibility.'
 
     def ready(self):
         if not LIVE:raise RuntimeError('LIVE_TRADING_ENABLED is not true')
@@ -305,6 +322,7 @@ class Helix:
                 if (fresh!=p['price'] or not autonomous.eligible(m,p['auto_series'])
                         or any(r['ticker']==p['ticker'] and autonomous.position(r) for r in self.api.positions())):
                     raise RuntimeError('Auto candidate changed')
+                self.scanner.recheck(p,m)
         if p['action']=='buy' and fresh>p['price']:raise RuntimeError('Buy price increased; request new proposal')
         if p['action']=='sell' and fresh<p['price']:raise RuntimeError('Sell price decreased; request new proposal')
         if p['action']=='buy':
@@ -346,6 +364,7 @@ class Helix:
     def scan_watches(self):
         # User-defined standing limit-order instructions, NOT AI-selected picks.
         if not LIVE or not self.store.get('armed',False) or self.store.unknown():return []
+        if not self.watches_enabled:return []
         rules=self.store.get('watches',[])
         messages=[]
         for item in rules:
@@ -384,10 +403,15 @@ class Helix:
         p=text.strip().split()
         if not p:return 'Send /help'
         cmd=p[0].lower().split('@')[0]
+        if cmd=='/intel':
+            if len(p)!=2 or p[1].upper() not in ('BTC','ETH'):
+                return 'Use /intel BTC or /intel ETH'
+            return autonomous.signals.describe(self.api,'KX'+p[1].upper()+'15M')
         if cmd=='/auto':
             if len(p)==1:return self.scanner.status()
             if len(p)!=2 or p[1] not in ('off','learn','on'):return 'Use /auto off|learn|on'
             if p[1]=='on':self.ready()
+            self.store.put('auto_preference',p[1])
             self.scanner.mode=p[1]
             return self.scanner.status()
         if cmd in ('/series','/contract','/audit'):
@@ -399,18 +423,24 @@ class Helix:
         if cmd=='/ngsstatus':return nextgen.status()
         if cmd=='/ngs':return nextgen.player(' '.join(p[1:])) if len(p)>1 else 'Use /ngs FULL PLAYER NAME'
         if cmd=='/help':
-            return ('HELIX LIVE /series SERIES /contract TICKER /audit TICKER /forecast SYMBOL THRESHOLD /auto [learn|on|off] /collectors /research /ngsstatus /ngs FULL PLAYER NAME /status /balance /positions /orders /markets TEAM\n'
+            return ('HELIX LIVE /intel BTC|ETH /series SERIES /contract TICKER /audit TICKER /forecast SYMBOL THRESHOLD /auto [learn|on|off] /collectors /research /ngsstatus /ngs FULL PLAYER NAME /status /balance /positions /orders /markets TEAM\n'
                     '/arm /stop /stake 2 /risk /buy TICKER yes|no [AMOUNT]\n'
                     '/sell TICKER yes|no COUNT /approve ID /reject ID /reconcile\n'
                     '/watch TICKER yes|no MAX_PRICE_CENTS [BUDGET] /watches')
         if cmd=='/stop':
+            self.store.put('emergency_stop',True)
+            self.store.put('auto_preference','off')
+            self.watches_enabled=False
             self.scanner.mode='off'
             self.store.put('armed',False)
             return '🔴 STOPPED: no new bot orders; current holdings are NOT liquidated.'
         if cmd=='/arm':
             if not LIVE:return 'Set LIVE_TRADING_ENABLED=true in Railway first.'
             if self.store.unknown():return 'Unresolved order; resolve manually first.'
-            self.account();self.store.put('armed',True)
+            self.account()
+            self.store.put('emergency_stop',False)
+            self.store.put('armed',True)
+            self.watches_enabled=True
             return '🔴 ARMED for live user-approved orders. /stop to disarm.'
         if cmd=='/status':
             return (f'HELIX {"ARMED" if self.store.get("armed",False) else "PAUSED"}; '
@@ -522,7 +552,7 @@ def main():
     refresh.start(h.scanner,DB_PATH)
     nextgen.start()
     intelligence.start(Kalshi)
-    telegram('HELIX V2 live order engine loaded. PAUSED until /arm. Learning active. /auto')
+    telegram('HELIX 619 '+h.startup())
     started=int(time.time())
     while True:
         try:
@@ -531,7 +561,8 @@ def main():
                 offset=max(offset,int(u['update_id'])+1);h.store.put('offset',offset)
                 m=u.get('message') or {}
                 if str((m.get('chat') or {}).get('id',''))!=str(CHAT):continue
-                if int(m.get('date',0))<started and m.get('text','').strip()!='/stop':continue
+                command=m.get('text','').lower().split('@')[0].strip()
+                if int(m.get('date',0))<started and command not in ('/stop','/auto off','/auto learn'):continue
                 try:reply=h.command(m.get('text',''))
                 except Exception as e:reply=f'HELIX command error: {type(e).__name__}: {e}'
                 telegram(reply)
@@ -539,6 +570,7 @@ def main():
             print(f'Telegram polling: {type(e).__name__}',flush=True)
             time.sleep(POLL_SECONDS)
             continue
+        if len(batch)>=100:continue
         if time.time()>=next_watch:
             try:
                 for note in h.scan_watches():telegram(note)
