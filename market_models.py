@@ -124,11 +124,11 @@ def context(meta,root,now):
                 data['players']=player_index(path,path.stat().st_mtime_ns,field)
     symbol=SYMBOLS.get(s)
     if kind=='stock prices':
-        matches=[x for x in intelligence.SYMBOLS if x.isalpha() and re.search(r'\b'+x+r'\b',meta['title'])]
+        matches=[x for x in intelligence.SYMBOLS if x.isalpha() and re.search(r'\b'+x+r'\b',str(meta.get('title') or ''))]
         if len(matches)==1:symbol=matches[0]
         if not matches:
             for company,code in [('Apple','AAPL'),('Microsoft','MSFT'),('Nvidia','NVDA'),('Amazon','AMZN'),('Alphabet','GOOGL'),('Tesla','TSLA')]:
-                if re.search(r'\b'+company+r'\b',meta['title'],re.I):matches.append(code)
+                if re.search(r'\b'+company+r'\b',str(meta.get('title') or ''),re.I):matches.append(code)
             if len(matches)==1:symbol=matches[0]
     if symbol:
         data['indicator']=cached(root,'indicators',symbol,now)

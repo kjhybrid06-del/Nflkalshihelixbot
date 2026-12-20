@@ -48,10 +48,14 @@ def cycle(api):
  r.db.close()
 def start(api_factory):
  def loop():
+  delay=30
   while True:
    try:cycle(api_factory())
-   except Exception as e:print('Research cycle failed:',type(e).__name__,flush=True)
-   time.sleep(21600)
+   except Exception as e:
+    print('Research cycle failed:',type(e).__name__,flush=True)
+    time.sleep(delay);delay=min(900,delay*2)
+   else:
+    delay=30;time.sleep(21600)
  threading.Thread(target=loop,daemon=True,name='intelligence').start()
 def summary():
  r=archive()

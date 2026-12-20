@@ -60,7 +60,13 @@ def index(path,stamp):
 def load(root):
     p=root/'nfl-games.json.gz'
     if not p.exists():p=Path(__file__).with_name('nfl-games.json.gz')
-    return index(p,p.stat().st_mtime_ns)
+    try:
+        return index(p,p.stat().st_mtime_ns)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        fallback=Path(__file__).with_name('nfl-games.json.gz')
+        if p==fallback:raise
+        print('HELIX research cache invalid; using bundled history',type(exc).__name__,flush=True)
+        return index(fallback,fallback.stat().st_mtime_ns)
 
 def sample(series,m,ctx,now,ref):
     field,allowed=FIELDS[series]
@@ -87,19 +93,33 @@ def schedule(path,now):
     with lock:
         stamp,events=_cache.get(path,(0,[]))
         if 0<=time.time()-stamp<120:return events
+        if time.monotonic()<_cache.get(('retry',path),0):return []
         date=dt.datetime.fromtimestamp(now,ET).date()
         events=[]
-        for params in ({}, {'dates':date.strftime('%Y%m%d')}):
-            try:
-                response=requests.get('https://site.api.espn.com/apis/site/v2/sports/'+path+'/scoreboard',
-                                      params=params,timeout=(3,5))
-                response.raise_for_status()
-                data=response.json()['events']
-                if isinstance(data,list) and data:
-                    events=data
-                    break
-            except Exception as exc:
-                print('Schedule',path,type(exc).__name__,flush=True)
+        dates=(date-dt.timedelta(days=1)).strftime('%Y%m%d')+'-'+(date+dt.timedelta(days=7)).strftime('%Y%m%d')
+        success=False
+        for host in ('site.api.espn.com','site.web.api.espn.com'):
+            for params in ({'dates':dates,'limit':1000},{'dates':date.strftime('%Y%m%d')},{}):
+                try:
+                    response=requests.get('https://'+host+'/apis/site/v2/sports/'+path+'/scoreboard',
+                        params=params,headers={'User-Agent':'Mozilla/5.0','Accept':'application/json'},timeout=(4,10))
+                    response.raise_for_status()
+                    data=response.json()['events']
+                    if not isinstance(data,list):raise ValueError('Invalid events')
+                    success=True
+                    if data:
+                        events=data
+                        break
+                except (requests.RequestException,ValueError,KeyError) as exc:
+                    resp=getattr(exc,'response',None)
+                    print('Schedule',path,host,type(exc).__name__,getattr(resp,'status_code',None),flush=True)
+            if events:break
+        if not success:
+            # Do not refresh the age of a failed response or use stale schedules for orders.
+            _cache.pop(path,None)
+            _cache[('retry',path)]=time.monotonic()+30
+            return []
+        _cache.pop(('retry',path),None)
         _cache[path]=(time.time(),events)
         return events
 
@@ -113,7 +133,7 @@ def kickoff(m,ctx):
             if status['state']!='pre' or status.get('name') not in (None,'STATUS_SCHEDULED'):continue
             for contest in game['competitions']:
                 teams=[r['team']['abbreviation'].upper() for r in contest['competitors']]
-                if nfl:teams=[{'JAX':'JAC','WSH':'WAS'}.get(t,t) for t in teams]
+                if nfl:teams=[{'JAX':'JAC','WSH':'WAS','LA':'LAR'}.get(t,t) for t in teams]
                 if len(teams)!=2 or not any(key.endswith(''.join(x)) for x in (teams,teams[::-1])):continue
                 t=history.timestamp(contest.get('date') or game['date'])
                 day=dt.datetime.fromtimestamp(t,ET).strftime('%y%b%d').upper()

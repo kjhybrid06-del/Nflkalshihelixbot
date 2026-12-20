@@ -115,7 +115,7 @@ class Universe:
             code=getattr(exc,'sqlite_errorname','unknown')
             self.report=f'HELIX database {code} {Path(frame.filename).name}:{frame.lineno} free_MiB={free}'
             print(self.report,flush=True)
-        print('HELIX public read',source,type(exc).__name__,flush=True)
+        print('HELIX public read',source,kind,flush=True)
 
     def discover(self,now):
         if not self.catalog or now-self.updated>=21600:
@@ -328,6 +328,7 @@ class Universe:
     def start(self):
         def run():
             db=None
+            failures=0
             while True:
                 started=time.monotonic()
                 try:
@@ -338,7 +339,9 @@ class Universe:
                     self.report='Discovery failed: '+type(exc).__name__
                     self.fail('cycle',exc)
                     if isinstance(exc,sqlite3.Error) and db is not None:
-                        db.db.close()
-                        db=None
-                time.sleep(max(2,15-(time.monotonic()-started)))
+                        try:db.db.close()
+                        finally:db=None
+                    failures=min(6,failures+1)
+                else:failures=0
+                time.sleep(max(2,15-(time.monotonic()-started),min(120,2**failures) if failures else 0))
         threading.Thread(target=run,name='public-discovery',daemon=True).start()

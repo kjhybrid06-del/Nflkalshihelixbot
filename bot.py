@@ -273,8 +273,7 @@ class Helix:
             self.scanner.mode='off'
             self.store.put('armed',False)
             return 'STOPPED or unresolved. Check /status and /orders.'
-        if LIVE and getattr(self,'production',False):
-            self.store.put('auto_preference','on')
+        # Preserve explicit operator preference across automatic restarts.
         if not LIVE or self.store.get('auto_preference','on')!='on':
             self.scanner.mode=self.store.get('auto_preference','learn') if LIVE else 'learn'
             return 'Live disabled or auto off. Check /status.'
@@ -652,6 +651,7 @@ def main():
         if note:h.store.put('outbox',h.store.get('outbox',[])+[note])
     enqueue('HELIX 619 '+h.startup())
     scan=report=retry=0
+    consecutive_errors=0
     while True:
         try:
             try:
@@ -709,8 +709,12 @@ def main():
                     raise
                 h.store.put('delivery_failed',False)
                 h.store.put('outbox',out[1:])
+            consecutive_errors=0
         except Exception as exc:
             print('Worker retry',type(exc).__name__,getattr(exc,'sqlite_errorname',''),flush=True)
-            time.sleep(3)
+            consecutive_errors+=1
+            if consecutive_errors>=10:
+                raise RuntimeError('Repeated worker failure; supervisor recovery') from exc
+            time.sleep(min(30,3*consecutive_errors))
 
 if __name__=='__main__':main()

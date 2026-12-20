@@ -1,1 +1,1 @@
-worker: python bot.py
+worker: python supervisor619.py
