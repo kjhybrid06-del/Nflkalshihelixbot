@@ -13,7 +13,7 @@ EMPTY=(0,0,0,0,0.,0.,0.,False)
 def assess(rows):
     # One event per group. Each week's profit is measured net of entry fee and slip.
     n=len(rows)
-    if n<100 or lower(sum(r[1] for r in rows),n)<.75:
+    if n<100 or lower(sum(r[1] for r in rows),n)<.85:
         return False
     for week in (0,1):
         part=[r for r in rows if r[0]==week]
@@ -35,7 +35,7 @@ class Ledger:
             PRIMARY KEY(cohort,event));
         CREATE INDEX IF NOT EXISTS settlement_queue ON observations(resolved,due);
         CREATE INDEX IF NOT EXISTS by_ticker ON observations(ticker);
-        CREATE TABLE IF NOT EXISTS reviews(
+        CREATE TABLE IF NOT EXISTS reviews85(
             end INTEGER,cohort TEXT,n INTEGER,wins INTEGER,week1 REAL,week2 REAL,
             enabled INTEGER,PRIMARY KEY(end,cohort));
         CREATE TABLE IF NOT EXISTS latest(ticker TEXT, side TEXT, seen REAL, data TEXT,
@@ -91,11 +91,11 @@ class Ledger:
     def review(self,now):
         end=self.start+int((now-self.start)//PERIOD)*PERIOD
         if end<=self.start:return set()
-        if not self.db.execute('SELECT 1 FROM reviews WHERE end=? AND cohort=?',(end,'__done__')).fetchone():
+        if not self.db.execute('SELECT 1 FROM reviews85 WHERE end=? AND cohort=?',(end,'__done__')).fetchone():
             groups=defaultdict(list)
             confirmed=defaultdict(lambda:[0,0])
             for group,seen,win,cost,qty,p,mid,resolved in self.db.execute("""SELECT cohort,seen,
-                    win,cost,qty,prob,mid,resolved FROM observations WHERE trial=75 AND seen>=? AND seen<?""",
+                    win,cost,qty,prob,mid,resolved FROM observations WHERE trial=85 AND seen>=? AND seen<?""",
                     (end-PERIOD,end)):
                 # Count unknowns as losses so slow or void settlements cannot boost results.
                 if resolved and resolved<end and win is not None:
@@ -107,14 +107,14 @@ class Ledger:
                 for group,rows in groups.items():
                     weekly=[sum(r[2] for r in rows if r[0]==i) for i in (0,1)]
                     enough=sum(confirmed[group])>=100 and min(confirmed[group])>=25
-                    self.db.execute('INSERT INTO reviews VALUES(?,?,?,?,?,?,?)',
+                    self.db.execute('INSERT INTO reviews85 VALUES(?,?,?,?,?,?,?)',
                         (end,group,len(rows),sum(r[1] for r in rows),*weekly,int(enough and assess(rows))))
-                self.db.execute("INSERT INTO reviews VALUES(?,'__done__',0,0,0,0,0)",(end,))
+                self.db.execute("INSERT INTO reviews85 VALUES(?,'__done__',0,0,0,0,0)",(end,))
                 self.db.execute('COMMIT')
             except Exception:
                 self.db.execute('ROLLBACK')
                 raise
-        return {g for g, in self.db.execute('SELECT cohort FROM reviews WHERE end=? AND enabled=1',(end,))}
+        return {g for g, in self.db.execute('SELECT cohort FROM reviews85 WHERE end=? AND enabled=1',(end,))}
 
     def stats(self,now):
         enabled=self.review(now)

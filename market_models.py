@@ -20,10 +20,10 @@ import signals619
 
 LANES = {
     'crypto': ('KXBTC15M','KXETH15M','KXSOL15M','KXXRP15M','KXBTC','KXETH'),
-    'NFL props': ('KXNFLPASSYDS','KXNFLRSHYDS','KXNFLRECYDS','KXNFLREC','KXNFLPASSTDS'),
+    'NFL props': ('KXNFLPASSYDS','KXNFLRSHYDS','KXNFLRECYDS','KXNFLREC'),
     'NBA props': ('KXNBAPTS','KXNBAAST','KXNBAREB'),
     'college': ('KXNCAAFGAME','KXNCAAMBGAME','KXNCAAWBGAME'),
-    'sports': ('KXNHLGAME','KXMLBGAME','KXNBAGAME','KXNFLGAME','KXWNBAGAME'),
+    'sports': ('KXNHLGAME','KXMLBGAME','KXNBAGAME','KXWNBAGAME'),
     'stock prices': (),
     'indexes': ('KXINXU','KXNASDAQ100U','KXINX','KXNASDAQ100'),
     'commodities': ('KXGOLDD','KXWTI','KXGOLDH','KXSILVERD'),
@@ -40,7 +40,6 @@ PROPS = {'KXNFLPASSYDS':('passing','pass_yards','passing yards'),
          'KXNFLRSHYDS':('rushing','rush_yards','rushing yards'),
          'KXNFLRECYDS':('receiving','yards','receiving yards'),
          'KXNFLREC':('receiving','receptions','receptions'),
-         'KXNFLPASSTDS':('passing','pass_touchdowns','passing touchdowns'),
          'KXNBAPTS':('nba','points','points'),'KXNBAAST':('nba','assists','assists'),
          'KXNBAREB':('nba','rebounds','rebounds')}
 # Seconds before scheduled start for sports, before close for financial contracts.
@@ -91,6 +90,18 @@ def cached(root,source,key,now):
         db.close()
 
 
+from functools import lru_cache
+
+@lru_cache(maxsize=8)
+def player_index(path,version,field):
+    players={}
+    with gzip.open(path,'rt',encoding='utf-8-sig') as f:
+        for row in csv.DictReader(f):
+            if row.get(field) and int(row['week'])>0:
+                players.setdefault(row['player_display_name'].casefold(),[]).append(
+                    (int(row['season']),int(row['week']),float(row[field])))
+    return players
+
 def context(meta,root,now):
     """Load each source once per series, outside the per-market scoring loop."""
     s=meta['ticker']
@@ -106,13 +117,7 @@ def context(meta,root,now):
             filename,field,_=PROPS[s]
             path=root/'nextgen'/(filename+'.csv.gz')
             if path.is_file() and 0<=now-path.stat().st_mtime<=172800:
-                players={}
-                with gzip.open(path,'rt',encoding='utf-8-sig') as f:
-                    for row in csv.DictReader(f):
-                        if row.get(field) and int(row['week'])>0:
-                            players.setdefault(row['player_display_name'].casefold(),[]).append(
-                                (int(row['season']),int(row['week']),float(row[field])))
-                data['players']=players
+                data['players']=player_index(path,path.stat().st_mtime_ns,field)
     symbol=SYMBOLS.get(s)
     if kind=='stock prices':
         matches=[x for x in intelligence.SYMBOLS if x.isalpha() and re.search(r'\b'+x+r'\b',meta['title'])]
@@ -130,6 +135,8 @@ def start_time(m,ctx):
         if game.get('status',{}).get('type',{}).get('state')!='pre':continue
         for contest in game.get('competitions',[]):
             teams=[r['team']['abbreviation'] for r in contest['competitors']]
+            if m['event_ticker'].startswith('KXNFL'):
+                teams=[{'JAX':'JAC','WSH':'WAS'}.get(t,t) for t in teams]
             if len(teams)!=2 or not any(event.endswith(''.join(x)) for x in (teams,teams[::-1])):continue
             t=history.timestamp(game['date'])
             if abs(t-history.timestamp(m['occurrence_datetime']))<8*3600:
@@ -251,16 +258,16 @@ def score(meta,m,ctx,side,now,reserve,stats):
             (math.isfinite(size) and size>=qty,'thin_book'),(n>=100,'training_below_100'),
             (100*bound>price+2,'price_gate'),(conservative is not None and conservative>0,'net_not_positive')]
     blocked=next((reason for passed,reason in checks if not passed),None)
-    threshold=.75 if promoted else .85
+    threshold=.85
     confidence=min(probability,bound)
-    trial=0 if blocked or confidence<.75 else (85 if confidence>=.85 else 75)
+    trial=0 if blocked or confidence<threshold else 85
     if not blocked:
         if confidence<threshold:blocked='below_threshold'
         elif trial==85:
             if test_n<100:blocked='holdout_below_100'
             elif prediction.lower(test_w,test_n)<.85:blocked='holdout_wilson'
             elif pnl<=0 or error>=base_error:blocked='holdout_performance'
-    return dict(learner=learner,experts=experts,ticker=ticker,event=event,series=s,category=kind,side=side,group=group,
+    return dict(forward_pass=bool(promoted),learner=learner,experts=experts,ticker=ticker,event=event,series=s,category=kind,side=side,group=group,
                 digest=digest,model=variant,rule=m.get('rules_primary',''),secondary=m.get('rules_secondary',''),
                 target=m.get('floor_strike'),observed=now,ref=ref,price=price,qty=qty,midpoint=midpoint,
                 probability=probability,bound=bound,fees=cost,slippage=slip,net=net,

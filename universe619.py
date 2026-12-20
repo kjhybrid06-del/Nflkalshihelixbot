@@ -57,6 +57,7 @@ class Universe:
         self.errors=Counter()
         self.pools=defaultdict(list)
         self.events=[]
+        self.priority=[]
         self.review_report='No completed review'
         self.paper_report='Paper learner starting'
 
@@ -67,7 +68,7 @@ class Universe:
     def discover(self,now):
         if not self.catalog or now-self.updated>=21600:
             raw=self.reader.get('series')['series']
-            self.catalog={r['ticker']:r for r in raw if models.TICKER.fullmatch(r.get('ticker',''))}
+            self.catalog={r['ticker']:r for r in raw if (not r.get('ticker','').startswith('KXNFL') or r['ticker'] in models.PROPS) and models.TICKER.fullmatch(r.get('ticker',''))}
             self.pools=defaultdict(list)
             for r in self.catalog.values():
                 self.pools[models.lane(r)].append(r['ticker'])
@@ -78,10 +79,12 @@ class Universe:
                 self.events=list(dict.fromkeys(e['series_ticker'] for e in page if e.get('series_ticker') in self.catalog))
         except Exception as exc:self.fail('events',exc)
         selected=['KXBTC15M','KXETH15M']
+        selected.extend(s for s in models.PROPS if s.startswith('KXNFL'))
         for cat,core in models.LANES.items():
             if core:selected.append(core[self.turn%len(core)])
             pool=self.pools[cat]
             if pool:selected.append(pool[self.turn%len(pool)])
+        selected.extend(self.priority[:8])
         selected.extend(self.events[:12])
         self.events=self.events[12:]
         self.turn+=1
@@ -164,15 +167,26 @@ class Universe:
                     counts[category].update(markets=total,scored=len(scores),invalid=failures)
                     rows.extend(scores)
                 except Exception as exc:self.fail(meta['ticker'],exc)
+        if getattr(self,"production",False):
+            import operations619
+            for r in rows:
+                if r["eligible"] and not operations619.certified(r,self.reader.base,"buy",time.time()):
+                    r.update(eligible=False,reason="forward_review_or_model_missing")
         rows.sort(key=lambda r:(r['ticker'],r['side']))
+        nearest={}
+        for r in rows:
+            if r['learn'] or r['reason']=='outside_window':
+                delay=r['ref']-time.time()-models.WINDOW[r['category']][1]
+                if delay<=90:nearest[r['series']]=min(nearest.get(r['series'],999),abs(delay))
+        self.priority=sorted(nearest,key=nearest.get)
         db.record(rows,time.time())
         # Each evidence event gets one representative within each cohort.
         next_review=db.start+((int(cutoff-db.start)//ev.PERIOD)+1)*ev.PERIOD
-        review=db.db.execute('SELECT count(*),coalesce(sum(n),0),coalesce(sum(enabled),0) FROM reviews WHERE end=? AND cohort!=?',(next_review-ev.PERIOD,'__done__')).fetchone()
+        review=db.db.execute('SELECT count(*),coalesce(sum(n),0),coalesce(sum(enabled),0) FROM reviews85 WHERE end=? AND cohort!=?',(next_review-ev.PERIOD,'__done__')).fetchone()
         pending,settled=db.db.execute('SELECT count(*)-count(resolved),count(win) FROM observations').fetchone()
         self.review_report=(f'Forward ledger {settled} binary settlements, {pending} pending. '
                             f'Last complete 14 days: {review[0]} groups, {review[1]} shadow outcomes incl. unresolved, '
-                            f'{review[2]} passed for 75%. Default 85%.')
+                            f'{review[2]} passed review. Fixed 85%.')
         self.paper_report=online619.report(db.db)
         ranked_rows=ranked(rows)
         self.current=(tuple(ranked_rows),stats,cutoff,next_review)
@@ -182,12 +196,14 @@ class Universe:
             c=counts[name]
             eligible=sum(r['eligible'] for r in rows if r['category']==name)
             lines.append(f"{name} {c['queried']}/{c['markets']}/{c['scored']}/{eligible}")
-        lines.append(f"14-day review {dt.datetime.fromtimestamp(next_review,dt.timezone.utc):%Y-%m-%d %H:%M UTC} | 75% groups {sum(v[-1] for v in evidence.values())}")
+        lines.append(f"14-day review {dt.datetime.fromtimestamp(next_review,dt.timezone.utc):%Y-%m-%d %H:%M UTC} | review passes {sum(v[-1] for v in evidence.values())}")
         lines.append(self.review_report)
         lines.append('Reasons '+str(dict(Counter(r['reason'] for r in rows))))
         lines.append('Top estimates including blocked research')
         for r in ranked_rows[:5]:
             lines.append(f"{r['ticker']} {r['side']} p={r['probability']:.1%} net={r['net']:+.2f}¢ {r['reason']}")
+        windows={r['series']:int(r['ref']-models.WINDOW[r['category']][1]-time.time()) for r in rows if r['ref'] and r['series'] in signals.SYMBOLS}
+        lines.insert(1,'Seconds to window (negative means started) '+str(windows))
         self.report='\n'.join(lines)[:3700]
         print('HELIX discovery',len(selected),'series',len(rows),'scores',sum(r['eligible'] for r in rows),'eligible',flush=True)
         return rows
@@ -234,5 +250,5 @@ class Universe:
                     self.current=((),{},0,0)
                     self.report='Discovery failed: '+type(exc).__name__
                     self.fail('cycle',exc)
-                time.sleep(max(5,30-(time.monotonic()-started)))
+                time.sleep(max(2,15-(time.monotonic()-started)))
         threading.Thread(target=run,name='public-discovery',daemon=True).start()

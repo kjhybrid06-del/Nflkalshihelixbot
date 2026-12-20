@@ -1,0 +1,58 @@
+HELIX public read KXERUPTSUPER HTTPError
+HELIX public read KXMLBCAREERK HTTPError
+HELIX discovery 37 series 1452 scores 0 eligible
+12.68 UTC 12-20 04:43 | catalog 17833 | failures 2
+Seconds to window (negative means started) {'KXBTC15M': -243, 'KXETH15M': -243}
+Each lane shows series queried / open contracts / sides scored / qualified
+crypto 3/2/4/0
+NFL props 4/400/748/0
+NBA props 2/100/198/0
+college 2/70/140/0
+sports 4/88/172/0
+stock prices 0/0/0/0
+indexes 2/100/0/0
+commodities 2/40/50/0
+weather 4/19/0/0
+politics 3/54/106/0
+elections 5/42/34/0
+other 6/107/0/0
+14-day review 2027-01-03 04:43 UTC | review passes 0
+Forward ledger 0 binary settlements, 0 pending. Last complete 14 days: 0 groups, 0 shadow outcomes incl. unresolved, 0 passed review. Fixed 85%.
+Reasons {'outside_window': 802, 'rules_unverified': 176, 'schedule_unknown': 474}
+Top estimates including blocked research
+KXNFLRSHYDS-26DEC20DETMIN-DETJGIBBS0-130 no p=82.5% net=-2.50¢ outside_window
+KXNFLRECYDS-26DEC20CLENYG-NYGXGIPSON47-20 no p=82.5% net=-2.50¢ outside_window
+KXNFLPASSYDS-26DEC20JACHOU-JACQEWERS10-250 no p=83.5% net=-2.50¢ outside_window
+KXNCAAFGAME-26DEC29ECUSCAR-SCAR yes p=83.5% net=-2.50¢ schedule_unknown
+KXNFLRSHYDS-26DEC20DETMIN-DETJGIBBS0-140 no p=84.5% net=-2.50¢ outside_window Paper only | historical side forecasts 25049 | new labels 0, pending 921
+Forward Brier pending | positive-EV scenarios 0 | hypothetical net $0.00
+Independent scenarios include research-only quotes. No account funds used. {'KXERUPTSUPER': 1, 'KXMLBCAREERK': 1}
+HELIX public read KXFUSION HTTPError
+HELIX public read KXGTA7RELEASEDATE HTTPError
+HELIX discovery 36 series 1390 scores 0 eligible
+10.67 UTC 12-20 04:44 | catalog 17833 | failures 2
+Seconds to window (negative means started) {'KXBTC15M': -254, 'KXETH15M': -254}
+Each lane shows series queried / open contracts / sides scored / qualified
+crypto 3/27/28/0
+NFL props 4/400/800/0
+NBA props 2/100/198/0
+college 2/101/178/0
+sports 4/50/94/0
+stock prices 0/0/0/0
+indexes 2/130/14/0
+commodities 2/60/0/0
+weather 2/12/2/0
+politics 2/17/34/0
+elections 4/8/14/0
+other 9/314/28/0
+14-day review 2027-01-03 04:43 UTC | review passes 0
+Forward ledger 0 binary settlements, 0 pending. Last complete 14 days: 0 groups, 0 shadow outcomes incl. unresolved, 0 passed review. Fixed 85%.
+Reasons {'outside_window': 804, 'rules_unverified': 212, 'schedule_unknown': 374}
+Top estimates including blocked research
+KXETH15M-26DEC192345-45 yes p=78.1% net=+1.21¢ outside_window
+KXXISUCCESSOR-45JAN01-ZLEJ no p=98.8% net=-2.20¢ rules_unverified
+KXNFLRSHYDS-26DEC20ATLWAS-WASAEKELER30-40 no p=82.5% net=-2.50¢ outside_window
+KXNFLRECYDS-26DEC20DALLAR-LARMKLARE86-25 no p=82.5% net=-2.50¢ outside_window
+KXLALIGATEAMTOTAL-26DEC20ALAELC-ALA1 yes p=82.5% net=-2.50¢ rules_unverified Paper only | historical side forecasts 25049 | new labels 0, pending 1791
+Forward Brier pending | positive-EV scenarios 0 | hypothetical net $0.00
+Independent scenarios include research-only quotes. No account funds used. {'KXFUSION': 1, 'KXGTA7RELEASEDATE': 1}

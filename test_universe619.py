@@ -178,7 +178,7 @@ class Tests(unittest.TestCase):
         self.assertFalse(list(self.u.candidates()))
 
     def test_review_boundary_and_reset(self):
-        group=self.evidence(trial=75,n=300,wins=260)
+        group=self.evidence(trial=85,n=300,wins=298)
         end=self.start+ev.PERIOD
         self.assertEqual(self.db.review(end-1),set())
         self.assertEqual(self.db.review(end),{group})
@@ -187,7 +187,7 @@ class Tests(unittest.TestCase):
         r=models.score(self.x.meta['KXINXU'],self.x.markets['KXINXU'],{},'yes',time.time(),20,
                        lambda g:self.db.stats(end)[g])
         self.assertTrue(r['eligible'])
-        self.assertEqual(r['threshold'],.75)
+        self.assertEqual(r['threshold'],.85)
 
     def test_missing_and_weak_evidence(self):
         self.assertFalse(ev.assess([(i%2,1,10,.01,.09) for i in range(99)]))
@@ -204,14 +204,14 @@ class Tests(unittest.TestCase):
         self.assertFalse(list(self.u.candidates()))
 
     def test_future_settlements_and_unresolved_cannot_promote(self):
-        self.evidence(trial=75,n=100,wins=100)
+        self.evidence(trial=85,n=100,wins=100)
         end=self.start+ev.PERIOD
         self.db.db.execute('UPDATE observations SET resolved=? WHERE ticker=?',(end+5,'KXINXU-HIST0'))
         self.assertFalse(self.db.review(end))
         self.assertEqual(next(iter(self.db.stats(end).values()))[0],99)
 
     def test_review_survives_restart(self):
-        group=self.evidence(trial=75,n=300,wins=260)
+        group=self.evidence(trial=85,n=300,wins=298)
         now=self.start+ev.PERIOD
         self.assertIn(group,self.db.review(now))
         second=ev.Ledger(self.path.with_name('models.db'),now+100)

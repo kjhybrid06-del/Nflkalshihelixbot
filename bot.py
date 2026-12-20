@@ -1,3 +1,4 @@
+import operations619 as ops
 from diagnostics619 import Rejection
 import refresh
 import universe619
@@ -52,7 +53,7 @@ def cents(value):
 
 
 def dollars(value): return f'${D(value)/100:,.2f}'
-def today(): return dt.datetime.now(dt.timezone.utc).date().isoformat()
+def today(): return dt.datetime.now(ops.CT).date().isoformat()
 
 
 def signed(key, timestamp, method, path):
@@ -103,7 +104,6 @@ class Kalshi:
     def orders(self): return self.page('portfolio/orders','orders')
     def positions(self): return self.page('portfolio/positions','market_positions')
     def deposits(self): return self.page('portfolio/deposits','deposits')
-    def withdrawals(self): return self.page('portfolio/withdrawals','withdrawals')
     def market(self,ticker): return self.call('GET','markets/'+ticker)['market']
     def search(self,phrase):
         result=[]; cursor=None
@@ -240,12 +240,12 @@ class Helix:
         cash,equity=account_values(self.api.balance())
         resting=[x for x in self.api.orders() if x.get('status')=='resting' and D(str(x.get('remaining_count_fp','1')))>0]
         if resting:raise RuntimeError(f'{len(resting)} resting orders detected; resolve before trading')
-        deposits=self.api.deposits();withdrawals=self.api.withdrawals()
+        deposits=self.api.deposits()
         # Avoid classifying cash from unsettled transfers as trading profit.
-        pending=[r for r in deposits+withdrawals if r.get('finalized_ts') is None
+        pending=[r for r in deposits if r.get('finalized_ts') is None
                  and r.get('status') not in ('failed','canceled','cancelled','rejected')]
         if pending:raise RuntimeError('Unfinalized account transfer; pause trading until settled')
-        total_transfers=transfers_total(deposits)-transfers_total(withdrawals)
+        total_transfers=transfers_total(deposits)
         anchor=self.store.get('anchor')
         if not anchor or anchor['day']!=today():
             anchor={'day':today(),'equity':equity,'transfers':total_transfers}
@@ -258,7 +258,10 @@ class Helix:
                   for x in self.api.positions() if autonomous.position(x))
         room=max(0,min(room,risk-max(exposure,basis)))
         loss=max(0,anchor['equity']+net_transfers-equity)
-        if loss>=500:self.store.put('halt_day',anchor['day'])
+        if loss>=500 and self.store.get('halt_day')!=anchor['day']:
+            self.store.put('halt_day',anchor['day'])
+            if getattr(self,'production',False):
+                self.store.put('outbox',self.store.get('outbox',[])+['$5 daily cutoff reached. Entries paused until Central midnight.'])
         halted=self.store.get('halt_day')==anchor['day']
         daily_room=0 if halted else max(0,500-loss-exposure)
         return {'daily_room':daily_room,'cash':cash,'equity':equity,'risk':risk,'room':room,'net_transfers':net_transfers,'daily_loss':max(0,anchor['equity']+net_transfers-equity)}
@@ -270,6 +273,8 @@ class Helix:
             self.scanner.mode='off'
             self.store.put('armed',False)
             return 'STOPPED or unresolved. Check /status and /orders.'
+        if LIVE and getattr(self,'production',False):
+            self.store.put('auto_preference','on')
         if not LIVE or self.store.get('auto_preference','on')!='on':
             self.scanner.mode=self.store.get('auto_preference','learn') if LIVE else 'learn'
             return 'Live disabled or auto off. Check /status.'
@@ -320,8 +325,6 @@ class Helix:
         if time.time()-p['created']>120:
             self.store.mark(pid,'expired');return 'Proposal expired; request a new quote.'
         self.ready(); acct=self.account()
-        if p.get('one_live') and (p['action']!='buy' or p['max_cents']!=200 or p['qty']<1):
-            return 'Invalid one-time proposal.'
         m=self.api.market(p['ticker'])
         if m.get('status')!='active':raise RuntimeError('Market no longer active')
         fresh=quote(m,p['outcome'],p['action'])
@@ -351,9 +354,15 @@ class Helix:
                 raise RuntimeError('Position or cost changed')
             if (p['outcome']=='yes' and position<p['qty']) or (p['outcome']=='no' and -position<p['qty']):
                 raise RuntimeError('Insufficient matching contracts to sell')
-        if p.get('one_live') and (time.time()-p['created']>45 or m.get('ticker')!=p['ticker']
-                or fresh!=p['price'] or self.store.get('emergency_stop')):
-            return 'Final price or timing check failed. No order sent.'
+        if getattr(self,'production',False):
+            ops.protect(self,p)
+            if p['action']=='buy' and cost+ops.reserve(dt.datetime.now(ops.CT))>acct['cash']:
+                raise RuntimeError('Cash reserved for later markets')
+            if time.time()-self.contact>30 or self.store.get('delivery_failed',False):raise RuntimeError('Stop channel stale')
+        if getattr(self,'production',False) and getattr(self,'stop_requested',None) and self.stop_requested.is_set():
+            raise RuntimeError('Stop pending')
+        if getattr(self,'production',False) and p['action']=='buy':
+            self.store.put('outbox',self.store.get('outbox',[])+[f"Qualified {p['ticker']} {p['outcome']} {p['signal']['probability']:.1%}"])
         if not self.store.claim(pid,p['cid']):return 'This proposal was already processed.'
         # Never retry a network write on timeout; journal preserves unknown state.
         try:
@@ -366,19 +375,31 @@ class Helix:
             return ('🔴 Order result UNKNOWN. New trading paused. Check actual '
                     'Kalshi orders; never repeat the order blindly.')
         if not isinstance(reply,dict) or not reply.get('order_id') or (
-                (p.get('auto_series') or p.get('one_live')) and ('fill_count' not in reply or
+                p.get('auto_series') and ('fill_count' not in reply or
                 reply.get('client_order_id',p['cid'])!=p['cid'])):
             self.scanner.mode='off'
             self.store.put('armed',False)
             self.scanner.diag.record('order_result_unknown','incomplete_confirmation',p['ticker'],p['outcome'])
             return '🔴 Incomplete order confirmation; trading paused pending manual reconciliation.'
-        if p.get('one_live'):
+        if getattr(self,'production',False):
             try:
-                fill=D(str(reply['fill_count']))
-                if not fill.is_finite() or not 0<=fill<=p['qty']:raise ValueError
-            except (ArithmeticError,TypeError,ValueError):
-                return 'Fill unknown. Locked. Check Kalshi directly.'
+                filled=D(reply['fill_count'])
+                valid=(reply.get('client_order_id')==p['cid'] and D(reply['remaining_count'])==0 and
+                       0<=filled<=p['qty'] and (p['action']=='sell' or filled in (0,p['qty'])))
+            except Exception:valid=False
+            if not valid:
+                self.command('/stop')
+                return 'Unknown fill. Orders stopped pending reconciliation.'
         self.store.confirmed(pid,p['cid'],reply)
+        if getattr(self,'production',False) and filled:
+            r=p.get('signal') or ops.entry(self.store.con,p['ticker'])
+            try:
+                cash=dollars(account_values(self.api.balance())[0])
+            except Exception:cash='unavailable'
+            fee=D(reply['average_fee_paid'])*filled if 'average_fee_paid' in reply else 'unknown'
+            return (f"Filled {p['action']} {p['ticker']} {p['outcome']} x{filled} "
+                    f"YES book ${reply.get('average_fill_price','unknown')} fees ${fee} "
+                    f"entry estimate {r['probability']:.2%} cash {cash}")
         return (f'🔴 LIVE ORDER ACCEPTED: {reply["order_id"]}\n'
                 f'Fill count={reply.get("fill_count","?")}, remaining={reply.get("remaining_count","?")}. '
                 'Accepted does not always mean filled. Check /orders.')
@@ -420,11 +441,31 @@ class Helix:
         return messages
 
     def command(self,text):
+        if text.strip().casefold() in ('stop','resume'):
+            text='/'+text.strip().casefold()
         if text.strip().lower()=="/research": return intelligence.summary()
         if text.strip().lower()=="/collectors": return decision.status()
         p=text.strip().split()
         if not p:return 'Send /help'
         cmd=p[0].lower().split('@')[0]
+        if getattr(self,'production',False):
+            if cmd=='/resume':
+                if not LIVE or self.store.unknown():return 'Live disabled or order unresolved.'
+                self.account()
+                self.store.put('emergency_stop',False)
+                return self.startup()
+            if cmd in ('/ready','/status') or (cmd=='/auto' and len(p)==1):
+                if self.store.get('emergency_stop'):state='STOPPED by owner'
+                elif self.store.unknown():state='Paused for order reconciliation'
+                elif not LIVE or not self.store.get('armed') or self.scanner.mode!='on':state='Live entries disabled'
+                elif self.store.get('halt_day')==today():state='Daily cutoff reached, entries paused until Central midnight'
+                elif self.store.get('delivery_failed') or not 0<=time.time()-getattr(self,'contact',0)<25:state='Waiting for Telegram connection'
+                elif not self.scanner.universe or not any(self.scanner.universe.candidates()):state='Running, waiting for a qualifying quote'
+                else:state='Running, checking order eligibility'
+                return state+'\n'+self.scanner.status()
+            if cmd=='/reconcile':return ops.reconcile(self)
+            if cmd=='/help':return '/ready /status /resume /auto on /auto learn /stop /auto /paper /review /universe /risk /balance /positions /orders /reconcile /diagnostics /research'
+            if cmd in ('/watch','/approve','/buy','/sell','/stake'):return 'Manual execution disabled in production.'
         if cmd=='/paper':
             return self.scanner.universe.paper_report if self.scanner.universe else 'Scanner starting'
         if cmd=='/review':
@@ -470,7 +511,7 @@ class Helix:
             self.store.put('emergency_stop',False)
             self.store.put('armed',True)
             self.watches_enabled=True
-            return '🔴 ARMED for live user-approved orders. /stop to disarm.'
+            return '🔴 ARMED. Use /auto on for validated strategies. /stop to disarm.'
         if cmd=='/status':
             return (f'HELIX {"ARMED" if self.store.get("armed",False) else "PAUSED"}; '
                     f'live enabled={LIVE}; standard stake={self.store.get("stake","2.00")}; '
@@ -572,183 +613,94 @@ def updates(offset):
     return r.json().get('result',[])
 
 
-class OneLiveOrder(Helix):
-    """Private Telegram confirmation, one durable claim and no automatic trading."""
-    PID='helix619-one-live-buy-v1'
-    preview=None
-
-    def startup(self):
-        self.preview=None
-        self.scanner.mode='off'
-        self.watches_enabled=False
-        self.store.put('armed',False)
-        self.store.put('auto_preference','off')
-        return 'ONE LIVE BUY ONLY. All automatic orders disabled. '+self.result()
-
-    def result(self):
-        p,status=self.store.read(self.PID)
-        if not p:
-            if self.store.unknown():return 'Unresolved submission. Check /orders before proceeding.'
-            if self.store.get('emergency_stop'):return 'Stopped. /resumecheck permits a preview only.'
-            return 'Unused. /test2 previews a real order. No buy until confirmation.'
-        row=self.store.con.execute('SELECT reply FROM submissions WHERE proposal_id=?',(self.PID,)).fetchone()
-        label=f"{p['ticker']} {p['outcome'].upper()} x{p['qty']}"
-        if not row or not row[0]:
-            return f'LOCKED. {label} submission uncertain or interrupted. Check Kalshi directly. Never retry.'
-        reply=json.loads(row[0])
-        try:
-            filled=D(str(reply.get('fill_count',reply.get('fill_count_fp'))))
-            if not filled.is_finite() or not 0<=filled<=p['qty']:raise ValueError
-            state='NO FILL' if not filled else ('FILLED' if filled==p['qty'] else 'PARTIAL FILL')
-            return (f"LOCKED. {state} {filled}/{p['qty']} | {label} | order {reply['order_id']}. "
-                    "Verify actual cost and fees in Kalshi. No more orders.")
-        except (ArithmeticError,KeyError,ValueError):
-            return f'LOCKED. {label} fill unverified. Check Kalshi directly.'
-
-    def check_access(self):
-        if self.store.read(self.PID)[0] or self.store.unknown() or self.store.get('emergency_stop'):
-            return self.result()
-        if not LIVE:return 'LIVE_TRADING_ENABLED must be true. No order sent.'
-        if not str(CHAT).isdigit() or int(CHAT)<=0:return 'Private Telegram chat required.'
-        if self.api.base not in ('https://external-api.kalshi.com/trade-api/v2',
-                                 'https://api.elections.kalshi.com/trade-api/v2'):
-            return 'Production Kalshi endpoint required. No order sent.'
-        if DB_PATH=='/data/helix.sqlite3' and not os.path.ismount('/data'):
-            return 'Persistent /data mount missing.'
-        return None
-
-    def verify(self,r,qty):
-        import market_models
-        if not 0<=time.time()-r['observed']<=90:return None
-        s,t,side=r['series'],r['ticker'],r['side']
-        m=self.api.market(t)
-        if (m.get('ticker')!=t or m.get('status')!='active' or m.get('result')
-                or m.get('event_ticker')!=r['event'] or not t.startswith(s+'-')
-                or quote(m,side,'buy')!=r['price']):return None
-        meta=self.api.call('GET','series/'+s)['series']
-        if meta.get('ticker')!=s or meta.get('fee_multiplier')!=1:return None
-        charge=market_models.fee(meta,qty,int(r['price']))
-        if charge is None or charge>qty*FEE_RESERVE_CENTS:return None
-        ctx=market_models.context(meta,self.scanner.universe.root,time.time())
-        ref,proof,digest=market_models.rules(meta,m,ctx)
-        if not proof or digest!=r['digest'] or not ref:return None
-        if any(x['ticker']==t and autonomous.position(x) for x in self.api.positions()):return None
-        if self.store.con.execute("""SELECT 1 FROM submissions s JOIN proposals p ON p.id=s.proposal_id
-                    WHERE json_extract(p.v,'$.ticker')=?""",(t,)).fetchone():return None
-        book=autonomous.signals.book(self.api,t,side)
-        if (book['ask']!=r['price'] or book['depth']<qty or book['spread']>4
-                or ref-time.time()<60 or autonomous.history.timestamp(m['close_time'])-time.time()<60):
-            return None
-        return charge
-
-    def prepare(self):
-        self.preview=None
-        reason=self.check_access()
-        if reason:return reason
-        acct=self.account()
-        cap=min(200,acct['cash'],acct['room'],acct['daily_room'])
-        rows=self.scanner.universe.current[0]
-        # This is a manually approved execution test. No autonomous permission is granted.
-        choices=sorted((r for r in rows if r['reason'] not in
-            ('rules_unverified','schedule_unknown','thin_book','fractional_quote','fee_or_size_unknown')
-            and r['fees'] is not None and 0<=time.time()-r['observed']<=45
-            and 1<=r['price']<=97 and int(r['price'])==r['price']
-            and r['ref'] and r['ref']-time.time()>105 and 0<=r['probability']<=1),
-            key=lambda r:(r['probability'],r['net']),reverse=True)
-        for r in choices[:6]:
-            price=int(r['price'])
-            qty=int(cap//(price+FEE_RESERVE_CENTS))
-            if qty<1:continue
-            try:charge=self.verify(r,qty)
-            except (KeyError,ValueError,TypeError,ArithmeticError,requests.RequestException,RuntimeError):continue
-            if charge is None or time.time()-r['observed']>45:continue
-            code=uuid.uuid4().hex[:8]
-            self.preview=(code,time.time(),r,qty)
-            return (f"REAL MONEY: ONE BUY | {r['ticker']} {r['side'].upper()}\n"
-                    f"{r['rule'][:550]}\n{qty} contracts at {price}¢ limit | estimated fee {charge}¢ | "
-                    f"estimated total {dollars(qty*price+charge)} | $2 maximum incl. reserve.\n"
-                    f"Research estimate {r['probability']:.1%}, net estimate {r['net']*qty/r['qty']:+.2f}¢. "
-                    "Manual execution test outside automated validation. Full stake may be lost. "
-                    "No automated sale. Holds to settlement.\n"
-                    f"Within 45 seconds send /confirm2 {code} or /stop to cancel.")
-        return 'No fresh supported liquid quote within risk limits. No order sent. /test2 for another preview.'
-
-    def confirm(self,code):
-        reason=self.check_access()
-        if reason:return reason
-        preview=self.preview
-        self.preview=None
-        if not preview or preview[0]!=code or not 0<=time.time()-preview[1]<=45:
-            return 'Invalid or expired preview. No order sent. Use /test2.'
-        _,created,r,qty=preview
-        price=int(r['price'])
-        if qty<1 or qty*(price+FEE_RESERVE_CENTS)>200:return 'Budget exceeded. No order sent.'
-        if self.verify(r,qty) is None or time.time()-created>45:
-            return 'Quote or terms changed. No order sent. Use /test2.'
-        p=dict(ticker=r['ticker'],outcome=r['side'],price=price,qty=qty,max_cents=200,
-               created=created,cid=str(uuid.uuid4()),action='buy',one_live=True)
-        try:self.store.new(self.PID,p)
-        except sqlite3.IntegrityError:return self.result()
-        self.store.put('armed',True)
-        try:
-            reply=super().approve(self.PID)
-            if self.store.read(self.PID)[1]=='submitted':return self.result()
-            return reply+' Test locked. Check /teststatus.'
-        finally:
-            self.store.put('armed',False)
-            self.store.put('emergency_stop',True)
-
-    def command(self,text):
-        parts=text.strip().split()
-        cmd=parts[0].split('@')[0].lower() if parts else ''
-        if cmd=='/stop':
-            self.preview=None
-            return super().command('/stop')
-        if cmd=='/resumecheck' and not self.store.read(self.PID)[0]:
-            self.store.put('emergency_stop',False)
-            return 'Preview enabled only. No order sent. /test2'
-        if cmd in ('/teststatus','/status'):return 'ONE LIVE BUY ONLY. '+self.result()
-        if cmd=='/test2' and len(parts)==1:return self.prepare()
-        if cmd=='/confirm2' and len(parts)==2:return self.confirm(parts[1])
-        if cmd in ('/status','/orders','/balance','/positions','/risk','/reconcile','/universe','/paper','/review','/diagnostics','/intel'):
-            return super().command(text)
-        return 'Single-order test build. /test2 previews. /teststatus checks fills. /stop cancels. Other trading commands disabled.'
-
-
 def main():
-    if not TOKEN or not CHAT:
-        raise RuntimeError('Telegram credentials missing')
+    import threading,queue,fcntl
+    if not TOKEN or not CHAT:raise RuntimeError('Telegram credentials missing')
     if LIVE and DB_PATH=='/data/helix.sqlite3' and not os.path.ismount('/data'):
-        raise RuntimeError('Live bot requires a Railway persistent volume mounted at /data')
-    h=OneLiveOrder();offset=h.store.get('offset',0)
+        raise RuntimeError('Persistent volume required')
+    Path(DB_PATH).parent.mkdir(parents=True,exist_ok=True)
+    lock=open(DB_PATH+'.worker.lock','a')
+    fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    h=Helix();h.production=True;h.contact=0
     refresh.start(h.scanner,DB_PATH)
-    h.scanner.universe=universe619.Universe(DB_PATH,BASE,FEE_RESERVE_CENTS)
-    h.scanner.universe.start()
-    nextgen.start()
-    intelligence.start(Kalshi)
-    telegram('HELIX 619 '+h.startup())
+    u=h.scanner.universe=universe619.Universe(DB_PATH,BASE,FEE_RESERVE_CENTS)
+    u.production=True
+    u.start();nextgen.start();intelligence.start(Kalshi)
     started=int(time.time())
+    inbox=queue.Queue(32)
+    h.stop_requested=threading.Event()
+    ack=threading.Event()
+    def fetch(offset):
+        batch=updates(offset)
+        for update in batch:
+            m=update.get('message') or {}
+            if str((m.get('chat') or {}).get('id',''))==str(CHAT) and m.get('text','').strip().lower().split('@')[0] in ('stop','/stop','/auto off','/auto learn'):
+                h.stop_requested.set()
+        return batch
+    threading.Thread(target=ops.poll,args=(fetch,h.store.get('offset',0),inbox,ack),daemon=True).start()
+    def enqueue(note):
+        if note:h.store.put('outbox',h.store.get('outbox',[])+[note])
+    enqueue('HELIX 619 '+h.startup())
+    scan=report=retry=0
     while True:
         try:
-            batch=updates(offset)
-            for u in batch:
-                offset=max(offset,int(u['update_id'])+1);h.store.put('offset',offset)
-                m=u.get('message') or {}
-                if str((m.get('chat') or {}).get('id',''))!=str(CHAT):continue
-                command=m.get('text','').lower().split('@')[0].strip()
-                if int(m.get('date',0))<started and command not in ('/stop','/auto off','/auto learn'):continue
-                if command.startswith(('/test2','/confirm2','/resumecheck')):
-                    if str((m.get('from') or {}).get('id',''))!=str(CHAT) or (m.get('chat') or {}).get('type')!='private':continue
-                    if time.time()-int(m.get('date',0))>45:continue
-                try:reply=h.command(m.get('text',''))
-                except Exception as e:reply=h.scanner.diag.record('command',exc=e)
-                telegram(reply)
-        except Exception as e:
-            print(f'Telegram polling: {type(e).__name__}',flush=True)
-            time.sleep(POLL_SECONDS)
-            continue
-        if len(batch)>=100:continue
-        # One-order build deliberately never schedules orders or watches.
-        time.sleep(POLL_SECONDS)
+            try:
+                h.contact,batch=inbox.get(timeout=.5)
+                for update in batch:
+                    uid=int(update['update_id'])
+                    if uid<h.store.get('offset',0):continue
+                    m=update.get('message') or {}
+                    cmd=m.get('text','').strip()
+                    if str((m.get('chat') or {}).get('id',''))==str(CHAT) and (
+                       int(m.get('date',0))>=started or cmd.lower().split('@')[0] in ('stop','/stop','/auto off','/auto learn')):
+                        try:
+                            enqueue(h.command(cmd))
+                            if cmd.lower().split('@')[0] in ('resume','/resume','/arm','/auto on') and h.store.get('armed'):h.stop_requested.clear()
+                        except Exception as exc:enqueue('Command failed '+type(exc).__name__)
+                    h.store.put('offset',uid+1)
+                if batch:ack.set()
+                if len(batch)>=100:h.contact=0
+            except queue.Empty:pass
+            now=time.time()
+            if now>=scan and inbox.empty():
+                scan=now+10
+                if h.store.unknown():
+                    h.scanner.mode='off';h.store.put('armed',False)
+                    if now>=retry:
+                        retry=now+120
+                        enqueue(ops.reconcile(h))
+                        if not h.store.unknown() and h.store.get('auto_preference','on')=='on':
+                            enqueue(h.startup())
+                elif h.scanner.mode!='on' or 0<=now-h.contact<25:
+                    try:
+                        for note in h.scanner.scan():enqueue(note)
+                    except Exception as exc:h.scanner.diag.record('scan',exc=exc,alert=True)
+                while h.scanner.diag.alerts:enqueue(h.scanner.diag.alerts.popleft())
+            if now>=report:
+                report=now+120
+                local=dt.datetime.now(ops.CT)
+                try:
+                    if not h.store.get('initial_cash'):
+                        h.store.put('initial_cash',dollars(account_values(h.api.balance())[0]))
+                    for note in ops.settlements(h):enqueue(note)
+                except Exception as exc:enqueue('Portfolio data unavailable '+type(exc).__name__)
+                if u.errors and now-h.store.get('research_alert',0)>1800:
+                    enqueue('Research errors '+str(dict(u.errors))[:400])
+                    h.store.put('research_alert',now)
+                note=ops.morning(h,local)
+                if note:
+                    enqueue(note);h.store.put('morning',str(local.date()))
+            out=h.store.get('outbox',[])
+            if out:
+                try:telegram(out[0])
+                except Exception:
+                    h.contact=0
+                    h.store.put('delivery_failed',True)
+                    raise
+                h.store.put('delivery_failed',False)
+                h.store.put('outbox',out[1:])
+        except Exception as exc:
+            print('Worker retry',type(exc).__name__,flush=True)
+            time.sleep(3)
 
 if __name__=='__main__':main()

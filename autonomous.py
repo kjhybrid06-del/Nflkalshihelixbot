@@ -62,7 +62,7 @@ class Scanner:
 
     def status(self):
         from prediction import lower
-        lines = [f'Auto {self.mode} | 85% Wilson default, 75% only after a passing 14-day review | 100 settlements/group | $2 cap',
+        lines = [f'Auto {self.mode} | 85% Wilson fixed | 100 settlements/group | $2 cap',
                  self.progress, self.summary, self.monitor, *self.latest.values()]
         for series in SERIES:
             rows = self.db.execute("""SELECT side,bucket,count(win),coalesce(sum(win),0),
@@ -305,7 +305,7 @@ class Scanner:
             elif not fees_supported(self.api,series):
                 reason='unsupported_fee_schedule'
             if reason:
-                self.note(series,side,ticker,'entry',reason)
+                self.note(series,side,ticker,'entry',reason,alert=reason.endswith('_limit'))
             else:
                 return self.submit(ticker,side,'buy',qty,price,series,target=signal['target'],
                                    signal=signal,samples=n,wins=wins)
