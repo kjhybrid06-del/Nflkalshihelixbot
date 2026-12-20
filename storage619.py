@@ -46,3 +46,40 @@ def prepare(root,account):
         finally:
             if db is not None:db.close()
     print('HELIX storage after free_MiB',free(root),flush=True)
+
+
+def trim(root, keep_days=21):
+    """Free space inside the evidence database without touching live qualification data.
+    Blanks the unused details blob on old settled observations and drops old resolved
+    paper rows. Learned model state and the last keep_days of data are preserved."""
+    cutoff = time.time() - keep_days * 86400
+    p = Path(root) / 'helix.sqlite3'
+    if not p.is_file():
+        return
+    db = None
+    try:
+        db = sqlite3.connect(p.as_uri() + '?mode=rw', uri=True, isolation_level=None, timeout=5)
+        db.execute('PRAGMA wal_autocheckpoint=32')
+        db.execute('PRAGMA journal_size_limit=262144')
+        for sql in (
+            "UPDATE observations SET details=NULL WHERE rowid IN (SELECT rowid FROM observations "
+            "WHERE resolved IS NOT NULL AND resolved<? AND details IS NOT NULL LIMIT 200)",
+            "DELETE FROM paper WHERE rowid IN (SELECT rowid FROM paper "
+            "WHERE resolved IS NOT NULL AND resolved<? LIMIT 200)",
+        ):
+            end = time.monotonic() + 20
+            total = 0
+            while time.monotonic() < end:
+                n = db.execute(sql, (cutoff,)).rowcount
+                total += n
+                if not n:
+                    break
+            print('HELIX trim rows', total, 'free_MiB', free(root), flush=True)
+        db.execute('PRAGMA wal_checkpoint(TRUNCATE)')
+        if free(root) >= 8:
+            db.execute('PRAGMA incremental_vacuum')
+    except sqlite3.Error as exc:
+        print('HELIX trim', getattr(exc, 'sqlite_errname', 'error'), flush=True)
+    finally:
+        if db is not None:
+            db.close()
