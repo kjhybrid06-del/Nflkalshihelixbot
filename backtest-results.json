@@ -1,0 +1,73 @@
+{
+  "as_of_utc": "2026-12-20T02:33:10+00:00",
+  "contracts": {
+    "KXBTC15M": 8536,
+    "KXETH15M": 8536
+  },
+  "with_quotes": 17072,
+  "with_whole_cent_entries": 13761,
+  "profit_taking": {
+    "counts": {
+      "observations": 25049,
+      "sample_ready": 17052,
+      "wilson_ready": 1034,
+      "qualified": 0
+    },
+    "diagnostics": {
+      "KXBTC15M": {
+        "scored_sides": 8725,
+        "brier": 0.166857,
+        "ask_brier": 0.166209,
+        "wilson_ready_sides": 469,
+        "wins": 458,
+        "sum_one_contract_asks_cents": 45819,
+        "sum_one_contract_fees_cents": 469
+      },
+      "KXETH15M": {
+        "scored_sides": 8327,
+        "brier": 0.159926,
+        "ask_brier": 0.15886,
+        "wilson_ready_sides": 565,
+        "wins": 550,
+        "sum_one_contract_asks_cents": 54342,
+        "sum_one_contract_fees_cents": 565
+      }
+    },
+    "trades": [],
+    "net_cents": 0,
+    "fees_cents": 0,
+    "initial_cents": 10000
+  },
+  "hold_to_settlement": {
+    "counts": {
+      "observations": 25049,
+      "sample_ready": 17052,
+      "wilson_ready": 1034,
+      "qualified": 0
+    },
+    "diagnostics": {
+      "KXBTC15M": {
+        "scored_sides": 8725,
+        "brier": 0.166857,
+        "ask_brier": 0.166209,
+        "wilson_ready_sides": 469,
+        "wins": 458,
+        "sum_one_contract_asks_cents": 45819,
+        "sum_one_contract_fees_cents": 469
+      },
+      "KXETH15M": {
+        "scored_sides": 8327,
+        "brier": 0.159926,
+        "ask_brier": 0.15886,
+        "wilson_ready_sides": 565,
+        "wins": 550,
+        "sum_one_contract_asks_cents": 54342,
+        "sum_one_contract_fees_cents": 565
+      }
+    },
+    "trades": [],
+    "net_cents": 0,
+    "fees_cents": 0,
+    "initial_cents": 10000
+  }
+}

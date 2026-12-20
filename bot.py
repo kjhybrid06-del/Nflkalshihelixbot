@@ -1,3 +1,4 @@
+import refresh
 import autonomous
 import contracts
 import prediction
@@ -518,9 +519,10 @@ def main():
     if LIVE and DB_PATH=='/data/helix.sqlite3' and not os.path.ismount('/data'):
         raise RuntimeError('Live bot requires a Railway persistent volume mounted at /data')
     h=Helix();offset=h.store.get('offset',0);next_watch=time.time()+30
+    refresh.start(h.scanner,DB_PATH)
     nextgen.start()
     intelligence.start(Kalshi)
-    telegram('HELIX V2 live order engine loaded. PAUSED until /arm. /status')
+    telegram('HELIX V2 live order engine loaded. PAUSED until /arm. Learning active. /auto')
     started=int(time.time())
     while True:
         try:

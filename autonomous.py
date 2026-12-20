@@ -6,6 +6,7 @@ import time
 from decimal import Decimal as D
 
 import decision
+import history
 
 SERIES = tuple(dict.fromkeys(s.strip().upper() for s in
     os.getenv('HELIX_AUTO_SERIES', 'KXBTC15M,KXETH15M').split(',')))
@@ -44,16 +45,32 @@ class Scanner:
         self.reserve = reserve
         self.mode = 'off'
         self.summary = 'No scan yet'
+        self.progress = 'No snapshot loaded'
         self.db.execute("""CREATE TABLE IF NOT EXISTS samples(
             event TEXT, side TEXT, ticker TEXT, series TEXT, bucket INTEGER,
             due REAL, win INTEGER, PRIMARY KEY(event,side))""")
         self.db.execute('CREATE INDEX IF NOT EXISTS calibration ON samples(series,side,bucket,win)')
+        self.db.execute('CREATE INDEX IF NOT EXISTS samples_ticker ON samples(ticker)')
         self.db.execute('CREATE INDEX IF NOT EXISTS pending_samples ON samples(win,due)')
 
     def status(self):
-        n = self.db.execute('SELECT count(win) FROM samples').fetchone()[0]
-        return (f'Auto {self.mode} | {",".join(SERIES)} | {n} settled side samples\n'
-                f'85% Wilson minimum, 100 settlements per group, $2 cap\n{self.summary}')
+        from prediction import lower
+        lines = [f'Auto {self.mode} | 85% Wilson minimum | 100 settlements/group | $2 cap',
+                 self.progress, self.summary]
+        for series in SERIES:
+            rows = self.db.execute("""SELECT side,bucket,count(win),coalesce(sum(win),0),
+                    count(*)-count(win) FROM samples WHERE series=? GROUP BY side,bucket""",
+                    (series,)).fetchall()
+            ready = [(s,b,n,w) for s,b,n,w,_ in rows if n>=100]
+            qualified = [(s,b,n,w) for s,b,n,w in ready if lower(w,n)>=.85]
+            lines.append(f'{series} | {sum(r[2] for r in rows)} settled sides, '
+                         f'{sum(r[4] for r in rows)} pending | {len(ready)}/40 groups at 100+, '
+                         f'{len(qualified)} meet Wilson before price/fees')
+            for side in ('yes','no'):
+                counts = {b:n for s,b,n,_,_ in rows if s==side}
+                lines.append(f'{side} 5¢ buckets from 0 to 95¢: '+
+                             ' '.join(str(counts.get(i,0)) for i in range(20)))
+        return '\n'.join(lines)
 
     def settle(self):
         rows = self.db.execute("""SELECT DISTINCT ticker FROM samples
@@ -61,6 +78,8 @@ class Scanner:
         for ticker, in rows:
             self.db.execute('UPDATE samples SET due=? WHERE ticker=?', (time.time()+600, ticker))
             m = self.api.market(ticker)
+            if m.get('settlement_ts') and history.timestamp(m['settlement_ts']) >= time.time():
+                continue
             if m['ticker'] == ticker and m['status'] == 'finalized' and m.get('result') in ('yes','no'):
                 self.db.execute('UPDATE samples SET win=(side=?) WHERE ticker=?', (m['result'], ticker))
 
