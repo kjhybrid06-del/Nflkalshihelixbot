@@ -24,7 +24,7 @@ def evaluate(prices, threshold):
     for i in range(max(60,len(prices)//2),len(prices)-1):
         q=forecast(i,ratio); y=int(prices[i+1]/prices[i]>=ratio)
         scores.append((q-y)**2)
-        if (side=='yes' and q>=.85) or (side=='no' and q<=.15):outcomes.append(y if side=='yes' else 1-y)
+        if q>=.85 or q<=.15:outcomes.append(y if q>=.85 else 1-y)
     n=len(outcomes); w=sum(outcomes); bound=lower(w,n)
     return {'side':side,'probability':confidence,'holdout_n':n,'holdout_wins':w,'lower_bound':bound,'brier':sum(scores)/len(scores),'passes_research_gate':confidence>=.85 and n>=100 and bound>=.85}
 
@@ -41,4 +41,4 @@ def report(symbol,threshold):
     pairs=pairs[:-1]
     if any(b[0]<=a[0] for a,b in zip(pairs,pairs[1:])):raise ValueError('Unordered bars')
     result=evaluate([p for _,p in pairs],threshold)
-    return (f'{symbol}: next daily close >= {threshold:g}\nLast completed candidate bar: {dt.datetime.fromtimestamp(pairs[-1][0],dt.timezone.utc).date()}\nEstimated {result["side"]}: {result["probability"]:.1%}\nHoldout: {result["holdout_wins"]}/{result["holdout_n"]}; Wilson lower bound {result["lower_bound"]:.1%}\nBrier: {result["brier"]:.3f}\nResearch gate: {result["passes_research_gate"]}\nNot a validated Kalshi settlement model; no order placed.')
+    return (f'{symbol}: next daily close >= {threshold:g}\nLast completed candidate bar: {dt.datetime.fromtimestamp(pairs[-1][0],dt.timezone.utc).date()}\nEstimated {result["side"]}: {result["probability"]:.1%}\nRelative-threshold research holdout: {result["holdout_wins"]}/{result["holdout_n"]}; Wilson lower bound {result["lower_bound"]:.1%}\nBrier: {result["brier"]:.3f}\nResearch gate: {result["passes_research_gate"]}\nNot a validated Kalshi settlement model; no order placed.')

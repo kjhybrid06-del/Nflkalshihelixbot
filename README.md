@@ -15,3 +15,5 @@ Repair: scoreboard fallback and HTTP diagnostics; daily loss entry budget includ
 
 ## Prediction research update
 `/forecast BTC-USD 100000` (example threshold only) evaluates a next-daily-close threshold using trailing returns and chronological holdout diagnostics. This is not a Kalshi contract mapping or independent validation. The 85% gate is not a guaranteed win rate. Autonomous orders remain blocked; sports prediction and automated exits remain unimplemented. Existing live manual order path is unchanged. Keep paused. Offline tests: `python -m unittest discover`.
+
+Contract discovery update: /series SERIES queries the Kalshi series directly; /contract TICKER shows actual returned rules and prices; /audit TICKER reports missing metadata and unresolved settlement validation. These commands are read-only. Research holdout now evaluates each historical prediction's own side rather than selecting by today's side. Relative-threshold tests are not contract settlement backtests. No autonomous entries or exits added; boxing remains unresolved. No live API testing performed for this update.
