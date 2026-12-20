@@ -685,7 +685,7 @@ def main():
                     for note in ops.settlements(h):enqueue(note)
                 except Exception as exc:enqueue('Portfolio data unavailable '+type(exc).__name__)
                 if u.errors and now-h.store.get('research_alert',0)>1800:
-                    enqueue('Research errors '+str(dict(u.errors))[:400])
+                    enqueue('Research errors '+str(dict(u.causes))[:200]+' • affected sources '+str(dict(u.errors))[:400])
                     h.store.put('research_alert',now)
                 note=ops.morning(h,local)
                 if note:

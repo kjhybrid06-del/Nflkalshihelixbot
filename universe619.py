@@ -25,16 +25,52 @@ class Reader:
         self.next_read=0
 
     def get(self,path,**params):
-        with self.lock:
-            time.sleep(max(0,self.next_read-time.monotonic()))
-            self.next_read=time.monotonic()+.16
         if not hasattr(self.local,'http'):
             self.local.http=requests.Session()
-        r=self.local.http.get(self.base+'/'+path,params=params,timeout=(4,8))
-        if r.status_code==429:
-            with self.lock:self.next_read=time.monotonic()+5
-        r.raise_for_status()
-        return r.json()
+        tag=params.get('series_ticker',path.split('/')[0])
+        for attempt in (1,2):
+            while True:
+                with self.lock:
+                    delay=self.next_read-time.monotonic()
+                    if delay<=0:
+                        self.next_read=time.monotonic()+.25
+                        break
+                if delay>4:
+                    raise PublicCooldown()
+                time.sleep(delay)
+            try:
+                r=self.local.http.get(self.base+'/'+path,params=params,timeout=(4,8))
+            except (requests.Timeout,requests.ConnectionError) as exc:
+                print('HELIX GET',tag,type(exc).__name__,'attempt',attempt,flush=True)
+                if attempt==2:raise
+                time.sleep(.8)
+                continue
+            code=r.status_code
+            if code>=400:
+                wait=0.8
+                header=r.headers.get('Retry-After')
+                if header:
+                    try:wait=max(wait,int(header))
+                    except ValueError:
+                        from email.utils import parsedate_to_datetime
+                        try:wait=max(wait,parsedate_to_datetime(header).timestamp()-time.time())
+                        except (ValueError,TypeError,OverflowError):pass
+                if code==429:
+                    wait=max(wait,5)
+                    with self.lock:
+                        self.next_read=max(self.next_read,time.monotonic()+wait)
+                retry=attempt==1 and code in (408,500,502,503,504) and wait<=3
+                print('HELIX GET',tag,'HTTP',code,'attempt',attempt,'retry',retry,
+                      'cooldown_s',round(wait,1) if code==429 else 0,flush=True)
+                if retry:
+                    time.sleep(wait)
+                    continue
+            r.raise_for_status()
+            return r.json()
+
+
+class PublicCooldown(RuntimeError):
+    """Deferred until a later scan after a rate limit."""
 
 
 def ranked(rows):
@@ -51,10 +87,12 @@ class Universe:
         self.catalog={}
         self.updated=0
         self.turn=0
+        self.error_lock=threading.Lock()
         self.cursors={}
         self.current=((),{},0,0)
         self.report='Discovery starting'
         self.errors=Counter()
+        self.causes=Counter()
         self.pools=defaultdict(list)
         self.events=[]
         self.priority=[]
@@ -62,7 +100,11 @@ class Universe:
         self.paper_report='Paper learner starting'
 
     def fail(self,source,exc):
-        self.errors[source]+=1
+        response=getattr(exc,'response',None)
+        kind='HTTP '+str(response.status_code) if response is not None else type(exc).__name__
+        with self.error_lock:
+            self.errors[source]+=1
+            self.causes[kind]+=1
         print('HELIX public read',source,type(exc).__name__,flush=True)
 
     def discover(self,now):
@@ -134,6 +176,7 @@ class Universe:
 
     def cycle(self,db):
         self.errors=Counter()
+        self.causes=Counter()
         now=time.time()
         selected=self.discover(now)
         rows=[]
@@ -198,7 +241,10 @@ class Universe:
             lines.append(f"{name} {c['queried']}/{c['markets']}/{c['scored']}/{eligible}")
         lines.append(f"14-day review {dt.datetime.fromtimestamp(next_review,dt.timezone.utc):%Y-%m-%d %H:%M UTC} | review passes {sum(v[-1] for v in evidence.values())}")
         lines.append(self.review_report)
-        lines.append('Reasons '+str(dict(Counter(r['reason'] for r in rows))))
+        reasons=dict(Counter(r['reason'] for r in rows))
+        lines.insert(1,'Read failures '+str(dict(self.causes))+' | Reasons '+str(reasons))
+        print('HELIX scan details',json.dumps(dict(failures=dict(self.causes),reasons=reasons,
+              invalid=sum(c['invalid'] for c in counts.values()))),flush=True)
         lines.append('Top estimates including blocked research')
         for r in ranked_rows[:5]:
             lines.append(f"{r['ticker']} {r['side']} p={r['probability']:.1%} net={r['net']:+.2f}¢ {r['reason']}")

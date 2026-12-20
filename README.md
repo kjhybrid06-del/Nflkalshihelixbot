@@ -1,3 +1,5 @@
+Public read diagnostics update based on GitHub 495d84c. Untested. Railway reports HTTP status, retries, cooldowns and scan rejection counts. Only discovery GET requests retry. Order handling is unchanged.
+
 # HELIX 619 automatic worker
 
 **Untested release. Deployment with LIVE_TRADING_ENABLED=true can spend real money immediately if existing evidence qualifies.** No separate reviewer key, approval files, manual arm or routine Telegram commands are required. The worker now uses internal forward validation instead of an external sign-off. This is not independent third-party validation.
