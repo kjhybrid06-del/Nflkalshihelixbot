@@ -1,3 +1,4 @@
+from diagnostics619 import Rejection
 import refresh
 import autonomous
 import contracts
@@ -83,7 +84,7 @@ class Kalshi:
             return reply.json()
         except requests.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else 'unknown'
-            raise RuntimeError(f'Kalshi HTTP {status}: {endpoint}') from None
+            raise Rejection('kalshi_http_error',http=status) from None
 
     def page(self, endpoint, field):
         all_rows=[]; cursor=None
@@ -133,13 +134,19 @@ class Kalshi:
 
 def quote(m,outcome,action):
     name=f'{outcome}_{"ask" if action=="buy" else "bid"}'
-    if m.get(name+'_dollars') is not None:
-        n = D(str(m[name+'_dollars'])) * 100
-        if n != n.to_integral_value():raise ValueError('Sub-cent market unsupported')
-        p=int(n)
-    elif m.get(name) is not None:p=int(m[name])
-    else:raise ValueError(f'No executable {name} quote')
-    if not 1<=p<=99:raise ValueError('Unusable quote')
+    dollars = m.get(name+'_dollars')
+    raw = dollars if dollars is not None else m.get(name)
+    if raw is None:
+        raise Rejection('missing_'+name)
+    try:
+        n = D(str(raw)) * (100 if dollars is not None else 1)
+    except ArithmeticError:
+        raise Rejection('malformed_'+name) from None
+    if not n.is_finite() or not 0<n<100:
+        raise Rejection('unusable_'+name)
+    if n!=n.to_integral_value():
+        raise Rejection('fractional_cent_'+name,quote_c=float(n))
+    p=int(n)
     return p
 
 
@@ -319,9 +326,12 @@ class Helix:
             if self.scanner.mode!='on' or m.get('ticker')!=p['ticker']:
                 raise RuntimeError('Auto disabled or ticker mismatch')
             if p['action']=='buy':
-                if (fresh!=p['price'] or not autonomous.eligible(m,p['auto_series'])
-                        or any(r['ticker']==p['ticker'] and autonomous.position(r) for r in self.api.positions())):
-                    raise RuntimeError('Auto candidate changed')
+                if fresh!=p['price']:
+                    raise Rejection('quote_changed_before_submit',initial_c=p['price'],fresh_c=fresh)
+                if not autonomous.eligible(m,p['auto_series']):
+                    raise Rejection('no_longer_eligible')
+                if any(r['ticker']==p['ticker'] and autonomous.position(r) for r in self.api.positions()):
+                    raise Rejection('position_changed_before_submit')
                 self.scanner.recheck(p,m)
         if p['action']=='buy' and fresh>p['price']:raise RuntimeError('Buy price increased; request new proposal')
         if p['action']=='sell' and fresh<p['price']:raise RuntimeError('Sell price decreased; request new proposal')
@@ -345,9 +355,10 @@ class Helix:
         try:
             reply=self.api.live_order(p['ticker'],p['outcome'],p['action'],p['qty'],
                    book_yes_price(p['outcome'],p['price']),p['cid'])
-        except Exception:
+        except Exception as exc:
             self.scanner.mode='off'
             self.store.put('armed',False)
+            self.scanner.diag.record('order_result_unknown',ticker=p['ticker'],side=p['outcome'],exc=exc)
             return ('🔴 Order result UNKNOWN. New trading paused. Check actual '
                     'Kalshi orders; never repeat the order blindly.')
         if not isinstance(reply,dict) or not reply.get('order_id') or (
@@ -355,6 +366,7 @@ class Helix:
                 reply.get('client_order_id',p['cid'])!=p['cid'])):
             self.scanner.mode='off'
             self.store.put('armed',False)
+            self.scanner.diag.record('order_result_unknown','incomplete_confirmation',p['ticker'],p['outcome'])
             return '🔴 Incomplete order confirmation; trading paused pending manual reconciliation.'
         self.store.confirmed(pid,p['cid'],reply)
         return (f'🔴 LIVE ORDER ACCEPTED: {reply["order_id"]}\n'
@@ -390,7 +402,7 @@ class Helix:
                 messages.append(f'🔴 WATCH {item["id"]}: {result}')
             except Exception as exc:
                 # No automatic retry once triggered; no hidden repeat orders.
-                messages.append(f'Watch {item["id"]}: {type(exc).__name__}: {exc}')
+                messages.append(self.scanner.diag.record('watch',ticker=item['ticker'],exc=exc))
                 if item['state']=='triggered':
                     self.store.put('armed',False)
                     self.scanner.mode='off'
@@ -403,6 +415,7 @@ class Helix:
         p=text.strip().split()
         if not p:return 'Send /help'
         cmd=p[0].lower().split('@')[0]
+        if cmd=='/diagnostics':return self.scanner.diag.report()
         if cmd=='/intel':
             if len(p)!=2 or p[1].upper() not in ('BTC','ETH'):
                 return 'Use /intel BTC or /intel ETH'
@@ -423,7 +436,7 @@ class Helix:
         if cmd=='/ngsstatus':return nextgen.status()
         if cmd=='/ngs':return nextgen.player(' '.join(p[1:])) if len(p)>1 else 'Use /ngs FULL PLAYER NAME'
         if cmd=='/help':
-            return ('HELIX LIVE /intel BTC|ETH /series SERIES /contract TICKER /audit TICKER /forecast SYMBOL THRESHOLD /auto [learn|on|off] /collectors /research /ngsstatus /ngs FULL PLAYER NAME /status /balance /positions /orders /markets TEAM\n'
+            return ('HELIX LIVE /diagnostics /intel BTC|ETH /series SERIES /contract TICKER /audit TICKER /forecast SYMBOL THRESHOLD /auto [learn|on|off] /collectors /research /ngsstatus /ngs FULL PLAYER NAME /status /balance /positions /orders /markets TEAM\n'
                     '/arm /stop /stake 2 /risk /buy TICKER yes|no [AMOUNT]\n'
                     '/sell TICKER yes|no COUNT /approve ID /reject ID /reconcile\n'
                     '/watch TICKER yes|no MAX_PRICE_CENTS [BUDGET] /watches')
@@ -564,7 +577,7 @@ def main():
                 command=m.get('text','').lower().split('@')[0].strip()
                 if int(m.get('date',0))<started and command not in ('/stop','/auto off','/auto learn'):continue
                 try:reply=h.command(m.get('text',''))
-                except Exception as e:reply=f'HELIX command error: {type(e).__name__}: {e}'
+                except Exception as e:reply=h.scanner.diag.record('command',exc=e)
                 telegram(reply)
         except Exception as e:
             print(f'Telegram polling: {type(e).__name__}',flush=True)
@@ -574,12 +587,14 @@ def main():
         if time.time()>=next_watch:
             try:
                 for note in h.scan_watches():telegram(note)
-            except Exception as exc:print(f'Watch scan: {type(exc).__name__}',flush=True)
+            except Exception as exc:h.scanner.diag.record('watch_scan',exc=exc,alert=True)
             try:
                 for note in h.scanner.scan():telegram(note)
             except Exception as exc:
-                h.scanner.summary=f'Scan failed: {type(exc).__name__}'
-                print(h.scanner.summary,flush=True)
+                h.scanner.summary=h.scanner.diag.record('scan',exc=exc,alert=True)
+            if h.scanner.diag.alerts:
+                try:telegram(h.scanner.diag.alerts.popleft())
+                except Exception as exc:h.scanner.diag.record('telegram_delivery',exc=exc)
             next_watch=time.time()+30
         time.sleep(POLL_SECONDS)
 

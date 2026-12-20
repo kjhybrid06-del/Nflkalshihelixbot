@@ -7,6 +7,7 @@ import time
 import requests
 import history
 import decision
+from diagnostics619 import Rejection, stage
 from prediction import lower
 
 SYMBOLS = {'KXBTC15M':'BTC', 'KXETH15M':'ETH'}
@@ -24,11 +25,11 @@ def indicators(bars, ts):
     end = int(ts)//60*60
     window = [bars.get(end-60*i) for i in reversed(range(90))]
     if not all(window):
-        raise ValueError('Incomplete 90-minute price window')
+        raise Rejection('incomplete_90m_window', missing=window.count(None), minute_end=end)
     prices, volumes = zip(*window)
     if (any(not math.isfinite(p) or p<=0 for p in prices)
             or any(not math.isfinite(v) or v<0 for v in volumes)):
-        raise ValueError('Invalid spot data')
+        raise Rejection('invalid_spot_bar')
     returns = [math.log(b/a) for a,b in zip(prices,prices[1:])]
     mean = sum(returns[-30:])/30
     sigma = math.sqrt(sum((x-mean)**2 for x in returns[-30:])/29)
@@ -52,30 +53,37 @@ def spot(series):
         reply = requests.get(url+path,timeout=5)
         reply.raise_for_status()
         return reply.json()
-    end = int(time.time())
-    bars = {int(r[0])+60:(float(r[4]),float(r[5])) for r in get(f'candles?granularity=60&start={end-6200}&end={end}')}
-    tick = get('ticker')
-    now = time.time()
-    values = indicators(bars,now)
-    last = float(tick['price'])
-    if not 0<=now-history.timestamp(tick['time'])<=30 or not math.isfinite(last) or last<=0:
-        raise ValueError('Stale or invalid Coinbase ticker')
-    values.update(last=last,asof=now)
+    with stage('coinbase_bars'):
+        end = int(time.time())
+        bars = {int(r[0])+60:(float(r[4]),float(r[5]))
+                for r in get(f'candles?granularity=60&start={end-6200}&end={end}')}
+    with stage('coinbase_ticker'):
+        tick = get('ticker')
+        now = time.time()
+        last = float(tick['price'])
+        tick_time = history.timestamp(tick['time'])
+        if not 0<=now-tick_time<=30:
+            raise Rejection('Stale_or_future_tick',age_s=now-tick_time)
+        if not math.isfinite(last) or last<=0:
+            raise Rejection('invalid_spot_price')
+    with stage('indicators'):
+        values = indicators(bars,now)
+    values.update(last=last,asof=now,tick_time=tick_time)
     return values
 
 
 def book(api,ticker,side):
     raw = api.call('GET','markets/'+ticker+'/orderbook',params={'depth':20})['orderbook_fp']
     def levels(name):
-        rows = [(Decimal(p)*100,Decimal(q)) for p,q in raw[name+'_dollars']]
+        rows = [(Decimal(str(p))*100,Decimal(str(q))) for p,q in raw[name+'_dollars']]
         if not rows or any(not 0<p<100 or q<=0 or not q.is_finite() for p,q in rows):
-            raise ValueError('Empty or invalid book')
+            raise Rejection('invalid_levels' if rows else 'empty_book', levels=len(rows))
         return sorted(rows,reverse=True)
     bids = levels(side)
     opposite = levels('no' if side=='yes' else 'yes')
     bid,ask = bids[0][0],100-opposite[0][0]
     if bid>=ask:
-        raise ValueError('Crossed or locked book')
+        raise Rejection('crossed_or_locked',bid_c=float(bid),ask_c=float(ask))
     return dict(bid=float(bid),ask=float(ask),spread=float(ask-bid),
                 depth=float(opposite[0][1]),bid_depth=float(bids[0][1]),
                 offered=float(sum(q for p,q in opposite if 100-p<=ask+2)))
@@ -89,9 +97,14 @@ def fee(qty,price):
 def estimate(values,target,seconds,side,wins,n,price,spread,qty):
     # A fixed heuristic overlay. Only the empirical group gets a Wilson bound.
     if not (target>0 and math.isfinite(target) and seconds>0 and
-            0<spread<100 and qty>0 and 0<=wins<=n):
-        raise ValueError('Invalid signal inputs')
+            0<spread<100 and qty>0 and 0<=wins<=n and side in ('yes','no')
+            and 1<=price<=99 and math.isfinite(seconds)):
+        raise Rejection('invalid_model_inputs')
     p = values.get('last',values['price'])
+    inputs = [p,values['sigma'],*values['momentum'],values['macd'],values['signal'],
+              values['sma5'],values['sma20'],values['volume'],values['volume30'],values['rsi']]
+    if p<=0 or any(not math.isfinite(x) for x in inputs):
+        raise Rejection('nonfinite_or_invalid_indicator')
     sigma = max(values['sigma'],.0001)
     minutes = seconds/60
     m1,m5,m15 = values['momentum']
@@ -111,22 +124,47 @@ def estimate(values,target,seconds,side,wins,n,price,spread,qty):
     net = qty*(prob*100-price)-charges-slip
     conservative = qty*(min(prob,bound)*100-price)-charges-slip
     allowed = bool(decision.gate(wins,n,price,fee=2) and prob>=.85 and conservative>0)
-    return dict(probability=prob,bound=bound,fees=charges,slippage=slip,net=net,
+    if not (0<=prob<=1 and 0<=bound<=1 and all(math.isfinite(v) for v in (net,conservative,z))):
+        raise Rejection('invalid_probability_output')
+    reason = ('sample_below_100' if n<100 else 'wilson_below_85' if bound<.85 else
+              'price_plus_2c_gate' if bound*100<=price+2 else
+              'probability_below_85' if prob<.85 else
+              'nonpositive_net' if conservative<=0 else 'qualified')
+    return dict(reason=reason,probability=prob,bound=bound,fees=charges,slippage=slip,net=net,
                 conservative=conservative,allowed=allowed)
 
 
 def evaluate(api,m,series,side,price,wins,n,qty):
-    if series not in SYMBOLS or m.get('strike_type')!='greater_or_equal':
-        raise ValueError('Unsupported contract')
-    target = float(m['floor_strike'])
-    values = spot(series)
-    depth = book(api,m['ticker'],side)
+    with stage('contract'):
+        if series not in SYMBOLS or m.get('strike_type')!='greater_or_equal':
+            raise Rejection('unsupported_contract')
+        if m.get('floor_strike') is None:
+            raise Rejection('missing_target')
+        target = float(m['floor_strike'])
+        if not math.isfinite(target) or target<=0:
+            raise Rejection('invalid_target')
+        close = history.timestamp(m['close_time'])
+    with stage('spot'):
+        values = spot(series)
+    with stage('orderbook'):
+        depth = book(api,m['ticker'],side)
     now = time.time()
-    seconds = history.timestamp(m['close_time'])-now
-    if (depth['ask']!=price or depth['depth']<qty or now-values['asof']>10
-            or not 120<=seconds<=300):
-        raise ValueError('Changed price, timing or insufficient liquidity')
-    signal = estimate(values,target,seconds,side,wins,n,price,depth['spread'],qty)
+    seconds = close-now
+    with stage('freshness'):
+        if not 120<=seconds<=300:
+            raise Rejection('outside_entry_window',seconds_left=seconds)
+        if not 0<=now-values['asof']<=10:
+            raise Rejection('stale_analysis',age_s=now-values['asof'])
+        if not 0<=now-values.get('tick_time',values['asof'])<=30:
+            raise Rejection('tick_expired_during_book_read',age_s=now-values['tick_time'])
+        if values['end']!=int(now)//60*60:
+            raise Rejection('minute_rolled_during_analysis')
+        if depth['ask']!=price:
+            raise Rejection('book_ask_changed',quote_c=price,ask_c=depth['ask'])
+        if depth['depth']<qty:
+            raise Rejection('insufficient_depth',depth=depth['depth'],required=qty)
+    with stage('probability'):
+        signal = estimate(values,target,seconds,side,wins,n,price,depth['spread'],qty)
     return dict(signal,depth=depth,target=target,observed=now,spot=values['last'])
 
 

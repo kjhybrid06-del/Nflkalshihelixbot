@@ -5,7 +5,7 @@ import re
 import time
 from decimal import Decimal as D
 
-import decision
+from diagnostics619 import Diagnostics, Rejection, stage
 import history
 import signals619 as signals
 import requests
@@ -49,6 +49,8 @@ class Scanner:
         self.summary = 'No scan yet'
         self.monitor = 'No position scan yet'
         self.latest = {}
+        self.diag = Diagnostics()
+        self.attempts = self.scored = 0
         self.progress = 'No snapshot loaded'
         self.db.execute("""CREATE TABLE IF NOT EXISTS samples(
             event TEXT, side TEXT, ticker TEXT, series TEXT, bucket INTEGER,
@@ -87,52 +89,79 @@ class Scanner:
             if m['ticker'] == ticker and m['status'] == 'finalized' and m.get('result') in ('yes','no'):
                 self.db.execute('UPDATE samples SET win=(side=?) WHERE ticker=?', (m['result'], ticker))
 
+    def note(self,series,side,ticker,stage_name,reason=None,**data):
+        self.latest[series,side] = self.diag.record(stage_name,reason,ticker,side,**data)
+
     def candidates(self):
-        self.settle()
+        with stage('settlement'):
+            self.settle()
         for series in SERIES:
-            markets = self.api.call('GET', 'markets', params={
-                'series_ticker':series, 'status':'open', 'limit':100})['markets']
+            with stage('market_list'):
+                markets = self.api.call('GET', 'markets', params={
+                    'series_ticker':series, 'status':'open', 'limit':100})['markets']
+            if not markets:
+                self.note(series,'',series,'market_list','no_open_market')
             for m in markets:
-                if not eligible(m, series):
+                ticker = m.get('ticker','') if isinstance(m,dict) else ''
+                try:
+                    if not eligible(m, series):
+                        if not m.get('rules_primary'):
+                            raise Rejection('missing_rules')
+                        seconds=history.timestamp(m['close_time'])-time.time()
+                        reason='outside_entry_window' if not 120<=seconds<=300 else 'inactive_or_ticker_mismatch'
+                        self.note(series,'',ticker,'eligibility',reason,seconds_left=seconds)
+                        continue
+                except (TypeError,AttributeError,KeyError,ValueError) as exc:
+                    self.note(series,'',ticker,'eligibility',exc=exc,alert=True)
                     continue
-                ticker, event = m['ticker'], m['event_ticker']
+                event = m['event_ticker']
                 for side in ('yes','no'):
                     try:
                         price = self.quote(m, side, 'buy')
-                    except ValueError:
+                    except ValueError as exc:
+                        self.note(series,side,ticker,'quote',exc=exc)
                         continue
                     bucket = price // 5
                     inserted = self.db.execute('INSERT OR IGNORE INTO samples VALUES(?,?,?,?,?,?,NULL)',
                                     (event, side, ticker, series, bucket, time.time()+360))
-                    # Trade only on the observation used by the calibration population.
                     if inserted.rowcount != 1:
+                        self.note(series,side,ticker,'observation','already_sampled')
                         continue
                     wins,n = self.db.execute("""SELECT coalesce(sum(win),0),count(win)
                         FROM samples WHERE series=? AND side=? AND bucket=?""",
                         (series,side,bucket)).fetchone()
                     qty = 200//(price+self.reserve)
+                    facts=dict(quote_c=price,qty=qty,n=n,wins=wins,reserve_each_c=self.reserve)
                     if not qty or n<100:
+                        self.note(series,side,ticker,'precheck','stake_too_small' if not qty else 'sample_below_100',**facts)
                         continue
+                    self.attempts+=1
                     try:
                         signal = signals.evaluate(self.api,m,series,side,price,wins,n,qty)
-                    except (KeyError,ValueError,TypeError,ArithmeticError,RuntimeError,requests.RequestException) as exc:
-                        self.latest[series,side] = f'{ticker} {side} skipped: {type(exc).__name__}'
+                    except (KeyError,IndexError,ValueError,TypeError,ArithmeticError,RuntimeError,requests.RequestException) as exc:
+                        expected=getattr(exc,'code','') in ('outside_entry_window','book_ask_changed','insufficient_depth')
+                        self.note(series,side,ticker,'evaluate',exc=exc,alert=not expected,**facts)
                         continue
-                    self.latest[series,side] = (
-                        f"{ticker} {side} | n={n} | p={signal['probability']:.2%} | Wilson {signal['bound']:.2%} | "
-                        f"net {signal['net']:+.2f}¢ incl. {signal['fees']}¢ fees and {signal['slippage']:.2f}¢ slip")
+                    self.scored+=1
+                    self.note(series,side,ticker,'advanced',signal['reason'],**facts,
+                              probability=signal['probability'],wilson=signal['bound'],
+                              net_c=signal['net'],conservative_c=signal['conservative'],
+                              fee_c=signal['fees'],slip_c=signal['slippage'],spread_c=signal['depth']['spread'])
                     if signal['allowed']:
                         yield (signal['conservative'],ticker,side,price,series,signal,n,wins)
 
     def recheck(self,p,m):
         if p.get('target')!=float(m['floor_strike']):
-            raise RuntimeError('Contract target changed')
+            raise Rejection('target_changed')
         wins,n=self.db.execute("""SELECT coalesce(sum(win),0),count(win) FROM samples
             WHERE series=? AND side=? AND bucket=?""",
             (p['auto_series'],p['outcome'],p['price']//5)).fetchone()
         check=signals.evaluate(self.api,m,p['auto_series'],p['outcome'],p['price'],wins,n,p['qty'])
-        if not check['allowed'] or time.time()-p['created']>30:
-            raise RuntimeError('Stale or unqualified entry')
+        if not check['allowed']:
+            raise Rejection('recheck_'+check['reason'])
+        age = time.time()-p['created']
+        if not 0<=age<=30:
+            raise Rejection('stale_entry',age_s=age)
 
     def submit(self, ticker, side, action, qty, price, series, **details):
         import uuid
@@ -142,6 +171,9 @@ class Scanner:
             cid=str(uuid.uuid4()), auto_series=series, **details))
         try:
             return [f'AUTO {action} {ticker} {side} x{qty} at {price}¢ limit\n' + self.h.approve(pid)]
+        except Exception as exc:
+            self.note(series,side,ticker,'submit_'+action,exc=exc,alert=True)
+            raise
         finally:
             self.db.execute("UPDATE proposals SET status='expired' WHERE id=? AND status='pending'", (pid,))
 
@@ -170,10 +202,16 @@ class Scanner:
                 continue
             try:
                 bid = self.quote(m, side, 'sell')
-            except ValueError:
+            except ValueError as exc:
+                self.note(series,side,ticker,'exit_quote',exc=exc)
                 continue
-            if self.profitable(row,bid) and fees_supported(self.api,series):
-                return self.submit(ticker,side,'sell',abs(int(size)),bid,series)
+            if not self.profitable(row,bid):
+                self.note(series,side,ticker,'exit','profit_target_not_met',bid_c=bid)
+                continue
+            if not fees_supported(self.api,series):
+                self.note(series,side,ticker,'exit','unsupported_fee_schedule')
+                continue
+            return self.submit(ticker,side,'sell',abs(int(size)),bid,series)
         return []
 
     @staticmethod
@@ -183,15 +221,30 @@ class Scanner:
         return basis > 0 and fees >= 0 and abs(position(row))*(bid-2) >= (basis+fees)*100+1
 
     def scan(self):
+        self.latest.clear()
+        self.attempts = self.scored = 0
+        started = time.time()
+        self.summary = 'Scan in progress'
+        try:
+            return self._scan()
+        finally:
+            stamp = dt.datetime.fromtimestamp(started,dt.timezone.utc).isoformat(timespec='seconds')
+            self.summary = (f'{stamp} | advanced attempted={self.attempts}, scored={self.scored} | '
+                            f'{self.summary} | {time.time()-started:.1f}s')
+
+    def _scan(self):
         if self.mode == 'off':
+            self.summary='Off'
             return []
         if self.mode == 'on':
-            self.h.ready()
-            a = self.h.account()
-            positions = {r['ticker']:r for r in self.api.positions() if position(r)}
+            with stage('account'):
+                self.h.ready()
+                a = self.h.account()
+                positions = {r['ticker']:r for r in self.api.positions() if position(r)}
             self.monitor = f"Positions {len(positions)} | cash ${a['cash']/100:.2f} | available entry budget ${min(a['cash'],a['room'],a['daily_room'])/100:.2f}"
             result = self.exit(positions)
             if result:
+                self.summary='Exit processed'
                 return result
         ranked = sorted(self.candidates(), reverse=True)
         self.summary = f'{len(ranked)} qualifying quotes'
@@ -200,11 +253,23 @@ class Scanner:
         for _,ticker,side,price,series,signal,n,wins in ranked:
             qty = 200 // (price+self.reserve)
             cost = qty*(price+self.reserve)
-            if (ticker in positions or not qty or cost > min(a['room'],a['cash'],a['daily_room'])
-                    or self.db.execute("""SELECT 1 FROM submissions s JOIN proposals p ON p.id=s.proposal_id
-                    WHERE json_extract(p.v,'$.ticker')=?""",(ticker,)).fetchone()):
-                continue
-            if fees_supported(self.api,series):
+            reason=None
+            if ticker in positions:
+                reason='existing_position'
+            elif cost>a['daily_room']:
+                reason='daily_limit'
+            elif cost>a['room']:
+                reason='exposure_limit'
+            elif cost>a['cash']:
+                reason='cash_limit'
+            elif self.db.execute("""SELECT 1 FROM submissions s JOIN proposals p ON p.id=s.proposal_id
+                    WHERE json_extract(p.v,'$.ticker')=?""",(ticker,)).fetchone():
+                reason='prior_submission'
+            elif not fees_supported(self.api,series):
+                reason='unsupported_fee_schedule'
+            if reason:
+                self.note(series,side,ticker,'entry',reason)
+            else:
                 return self.submit(ticker,side,'buy',qty,price,series,target=signal['target'],
                                    signal=signal,samples=n,wins=wins)
         return []
