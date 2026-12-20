@@ -1,3 +1,4 @@
+import prediction
 import decision
 import intelligence
 """HELIX: real-money Kalshi event-contract Telegram operator (V2 orders).
@@ -353,10 +354,13 @@ class Helix:
         p=text.strip().split()
         if not p:return 'Send /help'
         cmd=p[0].lower().split('@')[0]
+        if cmd=='/forecast':
+            if len(p)!=3:return 'Use /forecast SYMBOL THRESHOLD'
+            return prediction.report(p[1].upper(),float(p[2]))
         if cmd=='/ngsstatus':return nextgen.status()
         if cmd=='/ngs':return nextgen.player(' '.join(p[1:])) if len(p)>1 else 'Use /ngs FULL PLAYER NAME'
         if cmd=='/help':
-            return ('HELIX LIVE /auto /collectors /research /ngsstatus /ngs FULL PLAYER NAME /status /balance /positions /orders /markets TEAM\n'
+            return ('HELIX LIVE /forecast SYMBOL THRESHOLD /auto /collectors /research /ngsstatus /ngs FULL PLAYER NAME /status /balance /positions /orders /markets TEAM\n'
                     '/arm /stop /stake 2 /risk /buy TICKER yes|no [AMOUNT]\n'
                     '/sell TICKER yes|no COUNT /approve ID /reject ID /reconcile\n'
                     '/watch TICKER yes|no MAX_PRICE_CENTS [BUDGET] /watches')
