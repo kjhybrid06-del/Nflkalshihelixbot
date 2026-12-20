@@ -92,6 +92,13 @@ class Scanner:
     def note(self,series,side,ticker,stage_name,reason=None,**data):
         self.latest[series,side] = self.diag.record(stage_name,reason,ticker,side,**data)
 
+    def remember_first_quote(self,event,side,ticker,series,bucket):
+        """Record one learning observation. This is independent of scoring and orders."""
+        cursor = self.db.execute(
+            'INSERT OR IGNORE INTO samples VALUES(?,?,?,?,?,?,NULL)',
+            (event,side,ticker,series,bucket,time.time()+360))
+        return cursor.rowcount
+
     def candidates(self):
         with stage('settlement'):
             self.settle()
@@ -122,16 +129,22 @@ class Scanner:
                         self.note(series,side,ticker,'quote',exc=exc)
                         continue
                     bucket = price // 5
-                    inserted = self.db.execute('INSERT OR IGNORE INTO samples VALUES(?,?,?,?,?,?,NULL)',
-                                    (event, side, ticker, series, bucket, time.time()+360))
-                    if inserted.rowcount != 1:
-                        self.note(series,side,ticker,'observation','already_sampled')
-                        continue
+                    added = self.remember_first_quote(event,side,ticker,series,bucket)
+                    # Use the current bucket on every scan. The retained first quote
+                    # is pending until settlement and must never supply its own label.
+                    if not added:
+                        original = self.db.execute(
+                            'SELECT ticker,win FROM samples WHERE event=? AND side=?',
+                            (event,side)).fetchone()
+                        if original != (ticker,None):
+                            self.note(series,side,ticker,'observation','settled_or_conflicting_event')
+                            continue
                     wins,n = self.db.execute("""SELECT coalesce(sum(win),0),count(win)
                         FROM samples WHERE series=? AND side=? AND bucket=?""",
                         (series,side,bucket)).fetchone()
                     qty = 200//(price+self.reserve)
-                    facts=dict(quote_c=price,qty=qty,n=n,wins=wins,reserve_each_c=self.reserve)
+                    facts=dict(quote_c=price,qty=qty,n=n,wins=wins,reserve_each_c=self.reserve,
+                               sample_added=added,bucket=bucket)
                     if not qty or n<100:
                         self.note(series,side,ticker,'precheck','stake_too_small' if not qty else 'sample_below_100',**facts)
                         continue
