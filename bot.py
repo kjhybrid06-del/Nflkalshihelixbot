@@ -288,7 +288,7 @@ class Helix:
         if p['action']=='buy':
             if acct['daily_loss']>=500: raise RuntimeError('Daily equity loss cutoff reached ($5); new buys blocked')
             cost=p['qty']*(p['price']+FEE_RESERVE_CENTS)
-            if cost>max(0,500-acct['daily_loss']):raise RuntimeError('Order exceeds remaining daily loss budget')
+            if cost>max(0,500-acct['daily_loss']-(acct['equity']-acct['cash'])):raise RuntimeError('Order exceeds remaining daily loss budget')
             if cost>p['max_cents'] or cost>acct['cash'] or cost>acct['room']:
                 raise RuntimeError(f'Insufficient cash or 25% risk room ({dollars(acct["room"])})')
         else:

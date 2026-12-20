@@ -10,7 +10,17 @@ def archive():
  ROOT.mkdir(parents=True,exist_ok=True)
  return Research(str(ROOT/'intelligence.sqlite3'))
 def fetch(url,params=None):
- r=requests.get(url,params=params,timeout=30,headers={'User-Agent':'H619 research contact via operator'});r.raise_for_status();return r.json()
+ r=requests.get(url,params=params,timeout=30,headers={'User-Agent':'Mozilla/5.0','Accept':'application/json'});r.raise_for_status();return r.json()
+def fetch_scoreboard(path):
+ errors=[]
+ for host in ('site.api.espn.com','site.web.api.espn.com'):
+  try:
+   data=fetch('https://'+host+'/apis/site/v2/sports/'+path+'/scoreboard')
+   if not isinstance(data.get('events'),list):raise ValueError('Missing events list')
+   return data
+  except (requests.RequestException,ValueError) as exc:errors.append(exc)
+ raise errors[-1]
+
 def indicators(prices):
  p=[float(x) for x in prices if x is not None and float(x)>0]
  if len(p)<21:raise ValueError('Insufficient history')
@@ -20,12 +30,14 @@ def cycle(api):
  r=archive()
  def job(name,fn):
   try: fn();r.save('status',name,{'ok':True})
-  except Exception as e:r.save('status',name,{'ok':False,'error':type(e).__name__})
+  except Exception as e:
+   response=getattr(e,'response',None)
+   r.save('status',name,{'ok':False,'error':type(e).__name__,'http_status':response.status_code if response is not None else None})
  for endpoint,field,params in [('markets','markets',{'status':'open'}),('historical/markets','markets',{}),('historical/trades','trades',{})]:
   job(endpoint,lambda e=endpoint,f=field,p=params:r.collect(api,e,f,pages=5,params=p))
  for name,path in SPORTS.items():
   def sport(n=name,p=path):
-   data=fetch('https://site.api.espn.com/apis/site/v2/sports/'+p+'/scoreboard');r.save('sports',n,data)
+   data=fetch_scoreboard(p);r.save('sports',n,data)
   job(name,sport)
  for symbol in SYMBOLS:
   def finance(s=symbol):

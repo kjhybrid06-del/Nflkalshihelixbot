@@ -10,3 +10,5 @@ Read-only collector starts in a daemon thread with bot.py, refreshes daily, stor
 
 ## Update: decision safety foundation
 /auto and /collectors report collector successes and failures and model readiness. The decision gate requires a conservative 95% Wilson lower bound of at least 85%, at least 100 labeled observations, and positive expected value after a conservative fee reserve. This helper is not a trained model and is not wired to autonomous execution. Existing manual orders and watches remain separate. New buys are additionally capped by remaining daily equity loss budget; this cannot guarantee a maximum loss on existing positions. No autonomous profit-taking is implemented. Keep paused pending validation. Upload only bot.py, decision.py, test_decision.py and README.md over the existing master deployment, or upload the full archive.
+
+Repair: scoreboard fallback and HTTP diagnostics; daily loss entry budget includes current holdings value. No validated prediction model or autonomous execution added. Network compatibility unverified.
