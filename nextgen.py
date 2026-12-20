@@ -5,7 +5,7 @@ import requests
 
 KINDS=('passing','rushing','receiving')
 BASE='https://github.com/nflverse/nflverse-data/releases/download/nextgen_stats/ngs_'
-ROOT=Path(os.getenv('HELIX_DB_PATH','/data/helix.sqlite3')).parent/'nextgen'
+from storage619 import CACHE as ROOT
 
 def refresh(root=ROOT, session=requests):
     root.mkdir(parents=True,exist_ok=True)

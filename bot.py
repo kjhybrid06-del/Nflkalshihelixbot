@@ -355,6 +355,9 @@ class Helix:
             if (p['outcome']=='yes' and position<p['qty']) or (p['outcome']=='no' and -position<p['qty']):
                 raise RuntimeError('Insufficient matching contracts to sell')
         if getattr(self,'production',False):
+            import storage619
+            if storage619.free(Path(DB_PATH).resolve().parent)<2:
+                raise RuntimeError('Insufficient order journal space')
             ops.protect(self,p)
             if p['action']=='buy' and cost+ops.reserve(dt.datetime.now(ops.CT))>acct['cash']:
                 raise RuntimeError('Cash reserved for later markets')
@@ -623,6 +626,9 @@ def main():
     Path(DB_PATH).parent.mkdir(parents=True,exist_ok=True)
     lock=open(DB_PATH+'.worker.lock','a')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    import storage619
+    path=Path(DB_PATH).resolve()
+    storage619.prepare(path.parent,path)
     h=Helix();h.production=True;h.contact=0
     refresh.start(h.scanner,DB_PATH)
     u=h.scanner.universe=universe619.Universe(DB_PATH,BASE,FEE_RESERVE_CENTS)

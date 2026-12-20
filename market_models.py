@@ -119,7 +119,7 @@ def context(meta,root,now):
         if s in PROPS and kind=='NFL props':
             data['logs']=game619.load(root)
             filename,field,_=PROPS[s]
-            path=root/'nextgen'/(filename+'.csv.gz')
+            path=nextgen.ROOT/(filename+'.csv.gz')
             if path.is_file() and 0<=now-path.stat().st_mtime<=172800:
                 data['players']=player_index(path,path.stat().st_mtime_ns,field)
     symbol=SYMBOLS.get(s)

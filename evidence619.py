@@ -27,6 +27,8 @@ class Ledger:
         self.db=sqlite3.connect(path,timeout=10,isolation_level=None)
         self.db.executescript("""
         PRAGMA journal_mode=WAL;
+        PRAGMA wal_autocheckpoint=64;
+        PRAGMA journal_size_limit=262144;
         CREATE TABLE IF NOT EXISTS epoch(start INTEGER);
         CREATE TABLE IF NOT EXISTS observations(
             cohort TEXT,event TEXT,ticker TEXT,side TEXT,seen REAL,due REAL,
@@ -50,8 +52,6 @@ class Ledger:
         try:
             for x in rows:
                 data=json.dumps(x,allow_nan=False,separators=(',',':'))
-                self.db.execute('INSERT OR REPLACE INTO latest VALUES(?,?,?,?)',
-                                (x['ticker'],x['side'],x['observed'],data))
                 online619.remember(self.db,x)
                 if not x['learn']:continue
                 cost=x['price']*x['qty']+x['fees']+x['slippage']
@@ -59,7 +59,7 @@ class Ledger:
                     ?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,?)""",(
                     x['group'],x['event'],x['ticker'],x['side'],x['observed'],x['due'],
                     x['trial'],x['probability'],x['midpoint'],cost,x['qty'],data))
-            self.db.execute('DELETE FROM latest WHERE seen<?',(now-86400,))
+            self.db.execute('DELETE FROM latest WHERE rowid IN (SELECT rowid FROM latest LIMIT 64)')
             self.db.execute('COMMIT')
         except Exception:
             if self.db.in_transaction:self.db.rollback()
