@@ -1,3 +1,4 @@
+import intelligence
 """HELIX: real-money Kalshi event-contract Telegram operator (V2 orders).
 
 No mock execution. Only exact market-ticker trades after Telegram approval;
@@ -17,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import requests
+import nextgen
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, padding, rsa
 from dotenv import load_dotenv
@@ -234,7 +236,7 @@ class Helix:
         net_transfers=total_transfers-anchor['transfers']
         risk=int(D(equity)*D('.25'))
         room=risk_headroom(cash,equity,anchor['equity'],net_transfers)
-        return {'cash':cash,'equity':equity,'risk':risk,'room':room,'net_transfers':net_transfers}
+        return {'cash':cash,'equity':equity,'risk':risk,'room':room,'net_transfers':net_transfers,'daily_loss':max(0,anchor['equity']+net_transfers-equity)}
 
     def ready(self):
         if not LIVE:raise RuntimeError('LIVE_TRADING_ENABLED is not true')
@@ -283,6 +285,7 @@ class Helix:
         if p['action']=='buy' and fresh>p['price']:raise RuntimeError('Buy price increased; request new proposal')
         if p['action']=='sell' and fresh<p['price']:raise RuntimeError('Sell price decreased; request new proposal')
         if p['action']=='buy':
+            if acct['daily_loss']>=500: raise RuntimeError('Daily equity loss cutoff reached ($5); new buys blocked')
             cost=p['qty']*(p['price']+FEE_RESERVE_CENTS)
             if cost>p['max_cents'] or cost>acct['cash'] or cost>acct['room']:
                 raise RuntimeError(f'Insufficient cash or 25% risk room ({dollars(acct["room"])})')
@@ -343,11 +346,14 @@ class Helix:
         return messages
 
     def command(self,text):
+        if text.strip().lower()=="/research": return intelligence.summary()
         p=text.strip().split()
         if not p:return 'Send /help'
         cmd=p[0].lower().split('@')[0]
+        if cmd=='/ngsstatus':return nextgen.status()
+        if cmd=='/ngs':return nextgen.player(' '.join(p[1:])) if len(p)>1 else 'Use /ngs FULL PLAYER NAME'
         if cmd=='/help':
-            return ('HELIX LIVE /status /balance /positions /orders /markets TEAM\n'
+            return ('HELIX LIVE /ngsstatus /ngs FULL PLAYER NAME /status /balance /positions /orders /markets TEAM\n'
                     '/arm /stop /stake 2 /risk /buy TICKER yes|no [AMOUNT]\n'
                     '/sell TICKER yes|no COUNT /approve ID /reject ID /reconcile\n'
                     '/watch TICKER yes|no MAX_PRICE_CENTS [BUDGET] /watches')
@@ -465,6 +471,8 @@ def main():
     if LIVE and DB_PATH=='/data/helix.sqlite3' and not os.path.ismount('/data'):
         raise RuntimeError('Live bot requires a Railway persistent volume mounted at /data')
     h=Helix();offset=h.store.get('offset',0);next_watch=time.time()+30
+    nextgen.start()
+    intelligence.start(Kalshi)
     telegram('HELIX V2 live order engine loaded. PAUSED until /arm. /status')
     while True:
         try:
